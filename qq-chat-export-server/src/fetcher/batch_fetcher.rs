@@ -756,9 +756,16 @@ impl BatchMessageFetcher {
             .await?;
 
         let page = requested_page.load(Ordering::SeqCst).max(1);
-        // issue #716：原生错误（GeneralCallResult.result != 0）与无效响应必须
+        // issue #716：原生错误（GeneralCallResult.result 非 0）与无效响应必须
         // 显式失败，不能再像空页一样按页宽跳过而静默丢消息。
-        let mut messages = extract_msg_page_strict(&result).map_err(FetchError::Api)?;
+        // issue #728：翻到会话历史起点（导出范围覆盖最早消息）时，
+        // getMsgsBySeqAndCount 返回 result=2004000（no any more msg），
+        // 响应里仍带着该窗口内剩余的消息；保留它们并立即收敛，其余非零
+        // result 仍显式失败。
+        let StrictMsgPage {
+            mut messages,
+            history_exhausted,
+        } = extract_msg_page_strict(&result).map_err(FetchError::Api)?;
 
         // issue #716：满页时页尾边界 msgSeq 可能只返回了部分记录（count 限制
         // 的是记录条数，同一 msgSeq 可混有系统提示与普通消息）。先做包含式
@@ -773,6 +780,12 @@ impl BatchMessageFetcher {
 
         let mut batch =
             process_seq_page_messages(messages, filter, anchor, page, backfilled_boundary);
+        // issue #728：2004000 表示这一页已经翻到会话历史起点，本页自带的
+        // 剩余消息已取出；立即收尾，不再按 anchor - page 向 seq=0 线性空翻。
+        if history_exhausted {
+            batch.has_more = false;
+            batch.next_seq = None;
+        }
         batch.messages = apply_client_side_filter(batch.messages, filter);
         batch.actual_count = batch.messages.len();
         Ok(batch)
@@ -1108,8 +1121,11 @@ impl BatchMessageFetcher {
                 }
             })
             .await?;
-        let messages = extract_msg_page_strict(&value).map_err(FetchError::Api)?;
-        Ok((messages, used.load(Ordering::SeqCst).max(1)))
+        // issue #728：边界补读触及会话历史起点时同样返回 result=2004000，
+        // 响应自带的 msgList 是边界同 msgSeq 下的剩余记录（getMsgHistory
+        // 也会一次带回剩余消息），必须保留给 backfill_seq_boundary 合并。
+        let page = extract_msg_page_strict(&value).map_err(FetchError::Api)?;
+        Ok((page.messages, used.load(Ordering::SeqCst).max(1)))
     }
 
     /// issue #716：满页边界 msgSeq 的包含式补读。
@@ -1283,12 +1299,24 @@ struct SeqBoundaryBackfill {
 
 /// 从序列分页响应中提取消息列表，并拒绝把原生错误 / 无效响应当成空页。
 ///
-/// NapCat 原生调用返回 `GeneralCallResult { result: 0 | -1, errMsg }`，
-/// 业务错误不抛异常而是 `result = -1`；`msgList` 可能在顶层或包一层
+/// NapCat 原生调用返回 `GeneralCallResult { result, errMsg }`，
+/// 业务错误不抛异常而是写入 `result`；`msgList` 可能在顶层或包一层
 /// `result` 对象内（与 `extract_msg_list` 的两种形状一致）。
-fn extract_msg_page_strict(api_result: &Value) -> Result<Vec<Value>, String> {
-    if let Some(code) = api_result.get("result").and_then(Value::as_i64) {
-        if code != 0 {
+/// issue #728：`getMsgsBySeqAndCount` / `getMsgHistory` 的窗口触及本机最早
+/// 一条消息时，NapCat 返回 result=2004000（no any more msg），**同时把窗口内
+/// 剩余消息放在 msgList 里**（锚点就是最早一条时 msgList 有 1 条；锚点已越过
+/// 最早记录时才为空）。与 #716 的"原生错误显式失败"不冲突：2004000 按历史
+/// 尽头信号解析并保留 msgList，其余非零 result 仍显式失败。
+struct StrictMsgPage {
+    messages: Vec<Value>,
+    history_exhausted: bool,
+}
+
+fn extract_msg_page_strict(api_result: &Value) -> Result<StrictMsgPage, String> {
+    let code = api_result.get("result").and_then(Value::as_i64);
+    let history_exhausted = code == Some(2004000);
+    if let Some(code) = code {
+        if code != 0 && !history_exhausted {
             let detail = api_result
                 .get("errMsg")
                 .and_then(Value::as_str)
@@ -1302,14 +1330,18 @@ fn extract_msg_page_strict(api_result: &Value) -> Result<Vec<Value>, String> {
         api_result.get("messages"),
         api_result.get("result").and_then(|r| r.get("messages")),
     ];
-    let Some(candidate) = candidates.into_iter().flatten().next() else {
-        return Err("响应缺少 msgList".to_string());
+    let messages = match candidates.into_iter().flatten().next() {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::Null) => Vec::new(),
+        Some(_) => return Err("msgList 字段不是数组".to_string()),
+        // 2004000 表示已无更多消息，缺 msgList 按空页处理；正常响应缺字段仍报错。
+        None if history_exhausted => Vec::new(),
+        None => return Err("响应缺少 msgList".to_string()),
     };
-    match candidate {
-        Value::Array(items) => Ok(items.clone()),
-        Value::Null => Ok(Vec::new()),
-        _ => Err("msgList 字段不是数组".to_string()),
-    }
+    Ok(StrictMsgPage {
+        messages,
+        history_exhausted,
+    })
 }
 
 /// msgId 去重键：优先原生 msgId，缺失时退化为整条 JSON（与 sequence_integrity 一致）。
@@ -2593,5 +2625,208 @@ mod tests {
             matches!(err, FetchError::SequenceBackfillExhausted { .. }),
             "unexpected error: {err}"
         );
+    }
+
+    /// issue #728：result=2004000 是"触及会话历史起点"的信号，同时把窗口内
+    /// 剩余消息放在 msgList 里；其余非零 result 与缺失 msgList 的正常响应
+    /// 仍按 #716 显式失败。
+    #[test]
+    fn strict_page_keeps_history_start_messages_and_rejects_other_codes() {
+        let exhausted_with_messages = json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": [{ "msgId": "m01", "msgSeq": "1", "msgTime": "1", "msgType": 2 }],
+        });
+        let page = extract_msg_page_strict(&exhausted_with_messages)
+            .expect("2004000 必须保留响应自带的 msgList");
+        assert!(page.history_exhausted);
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0]["msgId"], "m01");
+
+        let exhausted_empty = json!({ "result": 2004000, "errMsg": "no any more msg!" });
+        let page =
+            extract_msg_page_strict(&exhausted_empty).expect("2004000 缺 msgList 按空页处理");
+        assert!(page.history_exhausted);
+        assert!(page.messages.is_empty());
+
+        let normal = extract_msg_page_strict(&json!({ "result": 0, "msgList": [] })).unwrap();
+        assert!(!normal.history_exhausted);
+        assert!(normal.messages.is_empty());
+
+        // 基线守卫：#716 的严格错误语义不放松。
+        assert!(extract_msg_page_strict(&json!({ "result": 2004007, "errMsg": "x" })).is_err());
+        assert!(extract_msg_page_strict(&json!({ "result": -1, "errMsg": "boom" })).is_err());
+        assert!(extract_msg_page_strict(&json!({ "unexpected": true })).is_err());
+        assert!(extract_msg_page_strict(&json!({ "result": 0 })).is_err());
+    }
+
+    /// issue #728：导出范围覆盖最早消息时，翻页触及历史起点返回
+    /// result=2004000 + 剩余 msgList，必须保留消息并立即收敛终止。
+    #[tokio::test]
+    async fn seq_paging_keeps_messages_from_history_start_page() {
+        // 6 条消息，页宽 5：首批取回 seq 6..2（满页触发边界 seq=2 包含式
+        // 补读），第二批锚点 seq=1 落在历史起点，原生接口返回 2004000，且
+        // msgList 仍带最早一条 m01。
+        let entries: Vec<(String, i64, i64)> = (1..=6)
+            .rev()
+            .map(|seq| (format!("m0{seq}"), seq, seq * 1_000))
+            .collect();
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 0,
+            "msgList": [{
+                "msgId": "m02",
+                "msgSeq": "2",
+                "msgTime": "2000",
+                "msgType": 2,
+            }],
+        })));
+        api.script_seq(Ok(json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": [{
+                "msgId": "m01",
+                "msgSeq": "1",
+                "msgTime": "1000",
+                "msgType": 2,
+            }],
+        })));
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+
+        let ids = collect_all_ids(&fetcher, &group_peer(), &MessageFilter::default()).await;
+
+        let unique: HashSet<String> = ids.iter().cloned().collect();
+        assert_eq!(
+            unique.len(),
+            6,
+            "历史起点之前的消息必须全部导出: {unique:?}"
+        );
+        assert!(unique.contains("m01"), "最早消息 m01 不能被 2004000 丢弃");
+        let seq_calls: Vec<String> = api
+            .call_log()
+            .into_iter()
+            .filter(|call| call.starts_with("seq:"))
+            .collect();
+        assert_eq!(
+            seq_calls,
+            ["seq:2:100", "seq:1:5"],
+            "触及历史起点后不得再折半重试或向 seq=0 推进"
+        );
+    }
+
+    /// issue #728：真实 NapCat 在锚点就是最早一条（count=1 也一样）时返回
+    /// 2004000 + 1 条 msgList，最老消息必须保留并立即收敛。
+    #[tokio::test]
+    async fn history_start_page_keeps_oldest_message_when_count_is_one() {
+        let entries = vec![("m01".to_string(), 1, 1_000)];
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": [{
+                "msgId": "m01",
+                "msgSeq": "1",
+                "msgTime": "1",
+                "msgType": 2,
+            }],
+        })));
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+
+        let batch = fetcher
+            .fetch_messages(&group_peer(), &MessageFilter::default(), None, Some("1"))
+            .await
+            .expect("batch");
+
+        let ids: Vec<&str> = batch
+            .messages
+            .iter()
+            .filter_map(|msg| msg.get("msgId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, ["m01"], "最老一条消息不能被 2004000 丢弃");
+        assert!(!batch.has_more);
+        assert!(batch.next_seq.is_none());
+        assert_eq!(api.call_log(), ["seq:1:5"]);
+    }
+
+    /// issue #728：锚点已越过最早记录、空 2004000 返回时只请求 1 次即收敛，
+    /// 不得按 anchor - page 向 seq=0 线性空翻。
+    #[tokio::test]
+    async fn empty_history_start_page_stops_without_scanning_to_zero() {
+        let entries = vec![("m01".to_string(), 123_867, 1_000)];
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": [],
+        })));
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+
+        let batch = fetcher
+            .fetch_messages(
+                &group_peer(),
+                &MessageFilter::default(),
+                None,
+                Some("123866"),
+            )
+            .await
+            .expect("batch");
+
+        assert!(batch.messages.is_empty());
+        assert!(!batch.has_more, "空 2004000 必须立即收敛");
+        assert!(batch.next_seq.is_none());
+        assert_eq!(api.call_log(), ["seq:123866:5"]);
+    }
+
+    /// issue #728：边界补读触及历史起点时返回 2004000 + msgList，边界同
+    /// msgSeq 的剩余记录必须补入，不能被当成空响应丢弃。
+    #[tokio::test]
+    async fn history_start_backfill_keeps_messages_from_exhausted_response() {
+        // seq=2 有 m02b/m02a 两条记录；首批 5 条取到 m02b，边界补读返回
+        // 2004000 + [m02b, m02a]，m02a 必须被补入。
+        let entries = vec![
+            ("m06".to_string(), 6, 6_000),
+            ("m05".to_string(), 5, 5_000),
+            ("m04".to_string(), 4, 4_000),
+            ("m03".to_string(), 3, 3_000),
+            ("m02b".to_string(), 2, 2_100),
+            ("m02a".to_string(), 2, 2_000),
+            ("m01".to_string(), 1, 1_000),
+        ];
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": [
+                { "msgId": "m02b", "msgSeq": "2", "msgTime": "2", "msgType": 2 },
+                { "msgId": "m02a", "msgSeq": "2", "msgTime": "2", "msgType": 2 },
+            ],
+        })));
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+
+        let batch = fetcher
+            .fetch_messages(&group_peer(), &MessageFilter::default(), None, None)
+            .await
+            .expect("batch");
+        let ids: HashSet<&str> = batch
+            .messages
+            .iter()
+            .filter_map(|msg| msg.get("msgId").and_then(Value::as_str))
+            .collect();
+        assert!(ids.contains("m02b"));
+        assert!(ids.contains("m02a"), "边界同 seq 剩余记录不能丢: {ids:?}");
+        assert_eq!(batch.next_seq.as_deref(), Some("1"));
+        assert!(api.call_log().iter().any(|call| call == "seq:2:100"));
     }
 }
