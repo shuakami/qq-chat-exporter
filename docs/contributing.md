@@ -40,7 +40,7 @@ QCE 是一个结合了多运行时的混合架构项目。为了保证高性能�
 当程序启动时，执行流依次为：`index.mjs` → `runtime/ApiLauncher.mjs` → `runtime/rustBridge.mjs` → 拉起 `qce-server` 二进制程序。
 可以看出，插件目录本身只是一层极薄的转发桥，几乎所有的核心业务逻辑都在 Rust 服务端内部消化。
 
-> 如果你需要深入研究整体架构、API 接口定义或代码工程规范，请务必仔细阅读官方的 [DeepWiki 文档](https://deepwiki.com/shuakami/qq-chat-exporter)，并严格遵循仓库根目录下的 `AGENTS.md` 规范文件。
+> 如果你需要深入研究整体架构、API 接口定义或代码工程规范，请务必仔细阅读官方的 [DeepWiki 文档](https://deepwiki.com/shuakami/qq-chat-exporter)，并严格遵循仓库中的 `docs/agents/AGENTS.md` 规范文件（AI / Coding Agent 还可一并查看同目录下的 `docs/agents/CLAUDE.md`）。
 
 ---
 

@@ -75,6 +75,9 @@ docker logs -f napcat-qce
 
 感谢每一位让 QCE 变得更好的贡献者，也感谢 [NapCatQQ](https://github.com/NapNeko/NapCatQQ) 团队提供的框架支持。参与开发？请阅读[贡献指南](https://shuakami.github.io/qq-chat-exporter/docs/contributing.html)。
 
+> [!NOTE]
+> **AI / Coding Agents**：在参与本仓库开发或修改代码前，请先阅读 [`docs/agents/`](docs/agents/) 目录下的 [`AGENTS.md`](docs/agents/AGENTS.md)（仓库工程规范）与 [`CLAUDE.md`](docs/agents/CLAUDE.md)（快速检查清单）。
+
 <a href="https://github.com/shuakami/qq-chat-exporter/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=shuakami/qq-chat-exporter" alt="Contributors" />
 </a>
