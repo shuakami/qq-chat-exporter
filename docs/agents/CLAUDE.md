@@ -1,6 +1,6 @@
 # QQ Chat Exporter Agent Quick Start
 
-`AGENTS.md` is authoritative. Read and follow it first; this file is a compact execution checklist for repository work.
+`docs/agents/AGENTS.md` is authoritative. Read and follow it first; this file is a compact execution checklist for repository work.
 
 ## Start here
 
@@ -15,7 +15,7 @@
    - production startup: `index.mjs` → `runtime/ApiLauncher.mjs` →
      `runtime/rustBridge.mjs` → `qce-server`
 4. Keep changes focused; do not mechanically rewrite unrelated files.
-5. Run all checks in the `AGENTS.md` change-impact matrix.
+5. Run all checks in the `docs/agents/AGENTS.md` change-impact matrix.
 
 ## Easy-to-miss requirements
 

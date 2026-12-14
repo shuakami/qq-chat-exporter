@@ -133,7 +133,7 @@
 当程序启动时，执行流依次为：<code>index.mjs</code> → <code>runtime/ApiLauncher.mjs</code> → <code>runtime/rustBridge.mjs</code> → 拉起 <code>qce-server</code> 二进制程序。
 可以看出，插件目录本身只是一层极薄的转发桥，几乎所有的核心业务逻辑都在 Rust 服务端内部消化。</p>
 <blockquote>
-<p>如果你需要深入研究整体架构、API 接口定义或代码工程规范，请务必仔细阅读官方的 <a href="https://deepwiki.com/shuakami/qq-chat-exporter">DeepWiki 文档</a>，并严格遵循仓库根目录下的 <code>AGENTS.md</code> 规范文件。</p>
+<p>如果你需要深入研究整体架构、API 接口定义或代码工程规范，请务必仔细阅读官方的 <a href="https://deepwiki.com/shuakami/qq-chat-exporter">DeepWiki 文档</a>，并严格遵循仓库中的 <code>docs/agents/AGENTS.md</code> 规范文件（AI / Coding Agent 还可一并查看同目录下的 <code>docs/agents/CLAUDE.md</code>）。</p>
 </blockquote>
 <hr />
 <h2 id="本地开发与调试流程"><a class="h-a" href="#本地开发与调试流程">本地开发与调试流程</a></h2>
