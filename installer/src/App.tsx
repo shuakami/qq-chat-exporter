@@ -374,17 +374,28 @@ export default function App() {
         setPackageKind(await api.detectPackageKind());
         await api.startService();
         // NapCat needs a few seconds to boot its WebUI; retry up to 15 times
-        // with a 2-second gap so we don't give up before it's ready. An empty
-        // list right after boot usually means NapCat hasn't enumerated the
-        // login history yet, so keep retrying until it's non-empty.
+        // with a 2-second gap so we don't give up before it's ready. Check
+        // login status first so Framework mode (where desktop QQ auto-logs in)
+        // transitions straight into configuring instead of waiting on quick-login.
         let list: Awaited<ReturnType<typeof api.getQuickLoginList>> = [];
         for (let attempt = 0; attempt < 15; attempt++) {
           if (cancelled) return;
+          let webuiDown = false;
           try {
-            list = await api.getQuickLoginList();
-            if (list.length > 0) break;
-          } catch {
-            /* WebUI not up yet, or auth not ready — retry below */
+            if (await api.getLoginStatus()) {
+              if (!cancelled) startConfiguring();
+              return;
+            }
+          } catch (err) {
+            webuiDown = isNapcatDown(String(err));
+          }
+          if (!webuiDown) {
+            try {
+              list = await api.getQuickLoginList();
+              if (list.length > 0) break;
+            } catch {
+              /* WebUI not up yet, or auth not ready — retry below */
+            }
           }
           if (attempt < 14) await new Promise((r) => setTimeout(r, 2000));
         }
@@ -452,6 +463,17 @@ export default function App() {
     setBusy(true);
     setLoginError('');
     try {
+      // Framework 模式复用桌面 QQ：若桌面 QQ 已完成登录，直接进入初始化，避免重复发起快速登录。
+      if (packageKind === 'framework') {
+        try {
+          if (await api.getLoginStatus()) {
+            startConfiguring();
+            return;
+          }
+        } catch {
+          /* fall through to quickLogin */
+        }
+      }
       // Shell 版本无法与桌面 QQ 共存：若该账号已在线，需要先退出 QQ。
       if (packageKind === 'shell' && (await api.isAccountOnline(selectedAccount.uin))) {
         setSetupStep('warning');
@@ -460,6 +482,18 @@ export default function App() {
       const res = await api.quickLogin(selectedAccount.uin);
       if (!res.ok) {
         const err = res.error || '快速登录失败';
+        // In Framework mode the desktop QQ session may already be authenticated
+        // inside NapCat; proceed straight into QCE instead of asking to kill QQ.
+        if (packageKind === 'framework') {
+          try {
+            if (await api.getLoginStatus()) {
+              startConfiguring();
+              return;
+            }
+          } catch {
+            /* fall through to standard error handling */
+          }
+        }
         // NapCat returns this when the account is already logged in via
         // desktop QQ — route to the kill-QQ confirmation instead of just
         // showing an error string. The WebUI backend replies with the English
@@ -474,6 +508,16 @@ export default function App() {
       startConfiguring();
     } catch (err) {
       const msg = String(err);
+      if (packageKind === 'framework') {
+        try {
+          if (await api.getLoginStatus()) {
+            startConfiguring();
+            return;
+          }
+        } catch {
+          /* fall through to standard error handling */
+        }
+      }
       if (isAlreadyLoggedIn(msg)) {
         setSetupStep('warning');
         return;
@@ -945,11 +989,15 @@ export default function App() {
 
                 {loginError && (
                   <p className="text-[12px] text-[#E54D2E] mb-3 max-w-[260px] text-center">
-                    {isNapcatDown(loginError) ? 'NapCat 遇到致命错误，QQ 已退出' : loginError}
+                    {isNapcatDown(loginError)
+                      ? packageKind === 'shell'
+                        ? 'NapCat 遇到致命错误，QQ 已退出（QQNT 9.9.37+ 可能会拦截 Shell 模式，建议改用 Framework 版本）'
+                        : 'NapCat 遇到致命错误，QQ 已退出'
+                      : loginError}
                   </p>
                 )}
 
-                <div className="flex items-center gap-4 text-[12px] font-medium text-[var(--color-text-secondary)]">
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] font-medium text-[var(--color-text-secondary)]">
                   <button
                     onClick={() => setLoginMethod((prev) => (prev === 'quick' ? 'qrcode' : 'quick'))}
                     className="hover:text-[var(--color-text)] transition-colors underline decoration-dotted underline-offset-2"
@@ -962,6 +1010,14 @@ export default function App() {
                       className="hover:text-[var(--color-text)] transition-colors underline decoration-dotted underline-offset-2"
                     >
                       查看运行日志
+                    </button>
+                  )}
+                  {isNapcatDown(loginError) && packageKind === 'shell' && (
+                    <button
+                      onClick={() => void api.openUrl(FRAMEWORK_DOWNLOAD_URL)}
+                      className="hover:text-[var(--color-text)] transition-colors underline decoration-dotted underline-offset-2"
+                    >
+                      下载 Framework 版本
                     </button>
                   )}
                 </div>
@@ -981,10 +1037,21 @@ export default function App() {
                           await api.startService();
                           let list: Awaited<ReturnType<typeof api.getQuickLoginList>> = [];
                           for (let attempt = 0; attempt < 15; attempt++) {
+                            let webuiDown = false;
                             try {
-                              list = await api.getQuickLoginList();
-                              if (list.length > 0) break;
-                            } catch { /* retry */ }
+                              if (await api.getLoginStatus()) {
+                                startConfiguring();
+                                return;
+                              }
+                            } catch (err) {
+                              webuiDown = isNapcatDown(String(err));
+                            }
+                            if (!webuiDown) {
+                              try {
+                                list = await api.getQuickLoginList();
+                                if (list.length > 0) break;
+                              } catch { /* retry */ }
+                            }
                             if (attempt < 14) await new Promise((r) => setTimeout(r, 2000));
                           }
                           setAccounts(list);
