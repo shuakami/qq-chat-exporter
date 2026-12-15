@@ -371,23 +371,28 @@ export default function App() {
       setLoginError('');
       setLoginElapsed(0);
       try {
-        setPackageKind(await api.detectPackageKind());
+        const detectedKind = await api.detectPackageKind();
+        if (cancelled) return;
+        setPackageKind(detectedKind);
         await api.startService();
         // NapCat needs a few seconds to boot its WebUI; retry up to 15 times
-        // with a 2-second gap so we don't give up before it's ready. Check
-        // login status first so Framework mode (where desktop QQ auto-logs in)
-        // transitions straight into configuring instead of waiting on quick-login.
+        // with a 2-second gap so we don't give up before it's ready. In
+        // Framework mode, check login status first so an already-authenticated
+        // desktop QQ session transitions straight into configuring; Shell mode
+        // keeps the quick-login flow so desktop QQ conflict checks still run.
         let list: Awaited<ReturnType<typeof api.getQuickLoginList>> = [];
         for (let attempt = 0; attempt < 15; attempt++) {
           if (cancelled) return;
           let webuiDown = false;
-          try {
-            if (await api.getLoginStatus()) {
-              if (!cancelled) startConfiguring();
-              return;
+          if (detectedKind === 'framework') {
+            try {
+              if (await api.getLoginStatus()) {
+                if (!cancelled) startConfiguring();
+                return;
+              }
+            } catch (err) {
+              webuiDown = isNapcatDown(String(err));
             }
-          } catch (err) {
-            webuiDown = isNapcatDown(String(err));
           }
           if (!webuiDown) {
             try {
@@ -1032,19 +1037,23 @@ export default function App() {
                         setLoginError('');
                         setLoginElapsed(0);
                         try {
+                          const detectedKind = await api.detectPackageKind();
+                          setPackageKind(detectedKind);
                           await api.stopService();
                           await new Promise((r) => setTimeout(r, 1500));
                           await api.startService();
                           let list: Awaited<ReturnType<typeof api.getQuickLoginList>> = [];
                           for (let attempt = 0; attempt < 15; attempt++) {
                             let webuiDown = false;
-                            try {
-                              if (await api.getLoginStatus()) {
-                                startConfiguring();
-                                return;
+                            if (detectedKind === 'framework') {
+                              try {
+                                if (await api.getLoginStatus()) {
+                                  startConfiguring();
+                                  return;
+                                }
+                              } catch (err) {
+                                webuiDown = isNapcatDown(String(err));
                               }
-                            } catch (err) {
-                              webuiDown = isNapcatDown(String(err));
                             }
                             if (!webuiDown) {
                               try {
