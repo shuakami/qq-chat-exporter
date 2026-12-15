@@ -262,6 +262,10 @@ pub async fn start_install(
         let _ = std::fs::remove_file(&tmp_zip);
     }
 
+    // Remove stale Framework-only files left over from a previous install in
+    // the same directory so the newly installed Shell launcher takes effect.
+    cleanup_stale_framework_files(&install_dir);
+
     // --- post-install configuration --------------------------------------
     emit(&app, "install-progress", 92.0, "正在写入配置...", "Configuring");
     write_runtime_config(&install_dir, &state).map_err(|e| {
@@ -603,4 +607,90 @@ fn set_auto_start(target: &Path, enable: bool) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 fn set_auto_start(_target: &Path, _enable: bool) -> anyhow::Result<()> {
     Ok(())
+}
+
+/// Framework-only runtime files that do not belong to the Shell package.
+/// Removing them after extracting a Shell update prevents stale Framework
+/// launchers from shadowing the newly installed `launcher-user.bat`.
+const STALE_FRAMEWORK_FILES: &[&str] = &[
+    "napiLoader.bat",
+    "napiLoader-debug.bat",
+    "napimain.exe",
+    "napiloader.dll",
+    "nativeLoader.cjs",
+    "napcat.cjs",
+];
+
+fn cleanup_stale_framework_files(install_dir: &Path) {
+    for name in STALE_FRAMEWORK_FILES {
+        let path = install_dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                util::installer_log(
+                    install_dir,
+                    &format!("warning: failed to remove stale framework file {name}: {e}"),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::{cleanup_stale_framework_files, STALE_FRAMEWORK_FILES};
+    use crate::util;
+
+    fn temp_root(test_name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "qce-installer-install-{test_name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, b"").expect("create file");
+    }
+
+    #[test]
+    fn shell_overlay_cleans_stale_framework_files_and_selects_shell_launcher() {
+        let root = temp_root("shell-overlay-cleanup");
+        for name in STALE_FRAMEWORK_FILES {
+            touch(&root.join(name));
+        }
+        let shell_launcher = root.join("launcher-user.bat");
+        let shared_runtime = root.join("napcat.mjs");
+        let webui_config = root.join("config/webui.json");
+        touch(&shell_launcher);
+        touch(&shared_runtime);
+        touch(&webui_config);
+
+        cleanup_stale_framework_files(&root);
+
+        for name in STALE_FRAMEWORK_FILES {
+            assert!(
+                !root.join(name).exists(),
+                "expected stale framework file {name} to be removed"
+            );
+        }
+        assert!(shell_launcher.exists());
+        assert!(shared_runtime.exists());
+        assert!(webui_config.exists());
+        assert_eq!(util::find_launcher(&root), Some(shell_launcher));
+
+        std::fs::remove_dir_all(root).expect("cleanup temp root");
+    }
 }
