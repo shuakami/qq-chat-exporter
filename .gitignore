@@ -54,3 +54,5 @@ NapCatQQ-clean/
 
 # Frontend static artifacts
 static/
+QQChatExporter-Installer-v*-win-x64/
+/使用说明.txt
