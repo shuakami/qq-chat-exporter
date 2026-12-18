@@ -43,6 +43,8 @@ exports/
 *.sqlite3
 
 NapCat-QCE-Windows-x64/
+NapCat-QCE-Windows-x64-Node/
+NapCat-QCE-Windows-x64-Node-v*.zip
 NapCatQQ-clean/
 .ciallo/
 .kiro/
