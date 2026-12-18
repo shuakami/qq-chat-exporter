@@ -23,6 +23,12 @@ const INTER_BATCH_DELAY_MS: u64 = 20;
 /// Worker（wrapper.node）内积累巨大内存压力，最终导致 0xC0000005 崩溃。
 const GROUP_SEQ_PAGE_MAX: i64 = 500;
 
+/// QQ 原生序列查询：没有更多消息（到达历史起点）。
+const NATIVE_NO_MORE_MESSAGES: i64 = 2_004_000;
+
+/// QQ 原生序列查询：内部重试次数耗尽；可能仍带部分 msgList，不能直接算失败。
+const NATIVE_RETRY_LIMIT_REACHED: i64 = 2_004_007;
+
 /// issue #634：超时后的冷却时间。本地超时并不代表 Worker 内的原生查询已经
 /// 结束，立即重试会造成重量级查询在 Worker 内叠加。
 const TIMEOUT_COOLDOWN_MS: u64 = 15_000;
@@ -756,6 +762,13 @@ impl BatchMessageFetcher {
             .await?;
 
         let page = requested_page.load(Ordering::SeqCst).max(1);
+        // QQ 9.9.38 到达历史起点时返回 2004000 no any more msg!，这是正常结束。
+        if is_no_more_messages_result(&result) {
+            tracing::info!(
+                "[BatchMessageFetcher] 序列分页到达历史起点 result=2004000，结束获取"
+            );
+            return Ok(BatchFetchResult::default());
+        }
         // issue #716：原生错误（GeneralCallResult.result != 0）与无效响应必须
         // 显式失败，不能再像空页一样按页宽跳过而静默丢消息。
         let mut messages = extract_msg_page_strict(&result).map_err(FetchError::Api)?;
@@ -1287,14 +1300,16 @@ struct SeqBoundaryBackfill {
 /// 业务错误不抛异常而是 `result = -1`；`msgList` 可能在顶层或包一层
 /// `result` 对象内（与 `extract_msg_list` 的两种形状一致）。
 fn extract_msg_page_strict(api_result: &Value) -> Result<Vec<Value>, String> {
-    if let Some(code) = api_result.get("result").and_then(Value::as_i64) {
-        if code != 0 {
-            let detail = api_result
-                .get("errMsg")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            return Err(format!("原生消息查询失败 result={code}: {detail}"));
-        }
+    let result_code = api_result.get("result").and_then(Value::as_i64);
+    let detail = || {
+        api_result
+            .get("errMsg")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+    };
+    // 到这里只剩空消息列表，原生码表示历史已经到头。
+    if result_code == Some(NATIVE_NO_MORE_MESSAGES) {
+        return Ok(Vec::new());
     }
     let candidates = [
         api_result.get("msgList"),
@@ -1303,13 +1318,33 @@ fn extract_msg_page_strict(api_result: &Value) -> Result<Vec<Value>, String> {
         api_result.get("result").and_then(|r| r.get("messages")),
     ];
     let Some(candidate) = candidates.into_iter().flatten().next() else {
+        if let Some(code) = result_code.filter(|code| *code != 0) {
+            return Err(format!("原生消息查询失败 result={code}: {}", detail()));
+        }
         return Err("响应缺少 msgList".to_string());
     };
     match candidate {
-        Value::Array(items) => Ok(items.clone()),
-        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => {
+            if let Some(code) = result_code.filter(|code| *code != 0) {
+                if code != NATIVE_RETRY_LIMIT_REACHED || items.is_empty() {
+                    return Err(format!("原生消息查询失败 result={code}: {}", detail()));
+                }
+                // 实测 9.9.38 翻群历史时原生会先返回部分消息再报 2004007；
+                // 数据有效就继续用 msgSeq 推进，不能把已有历史全部作废。
+                tracing::warn!(
+                    "[BatchMessageFetcher] 原生查询返回 result={code} 但附带 {} 条部分消息，继续分页",
+                    items.len()
+                );
+            }
+            Ok(items.clone())
+        }
+        Value::Null if result_code.unwrap_or(0) == 0 => Ok(Vec::new()),
         _ => Err("msgList 字段不是数组".to_string()),
     }
+}
+
+fn is_no_more_messages_result(api_result: &Value) -> bool {
+    api_result.get("result").and_then(Value::as_i64) == Some(NATIVE_NO_MORE_MESSAGES)
 }
 
 /// msgId 去重键：优先原生 msgId，缺失时退化为整条 JSON（与 sequence_integrity 一致）。
@@ -2593,5 +2628,76 @@ mod tests {
             matches!(err, FetchError::SequenceBackfillExhausted { .. }),
             "unexpected error: {err}"
         );
+    }
+
+    /// 9.9.38 实测：翻群历史边界时原生会带部分 msgList 返回 2004007，
+    /// 这些数据仍然有效，补读不能因此把整个导出判失败。
+    #[tokio::test]
+    async fn seq_boundary_backfill_accepts_partial_messages_on_retry_limit() {
+        let mut entries = Vec::new();
+        for i in 0..30_i64 {
+            entries.push((format!("s500-{i:03}"), 500, 500_000 + i * 1_000));
+        }
+        entries.push(("s499-0".to_string(), 499, 499_000));
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 2004007,
+            "errMsg": "reach max retry time limit!",
+            "msgList": [{ "msgId": "s499-0", "msgSeq": "499", "msgTime": "499000", "msgType": 2 }]
+        })));
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+
+        let first = fetcher
+            .fetch_next_batch(&group_peer(), &MessageFilter::default(), None)
+            .await
+            .expect("带消息的 2004007 不应失败")
+            .expect("应返回首批");
+        assert_eq!(first.next_seq.as_deref(), Some("499"));
+    }
+
+    /// 9.9.38 实测：到达历史起点返回 2004000 no any more msg!，应干净结束分页。
+    #[tokio::test]
+    async fn seq_paging_stops_cleanly_on_no_more_messages() {
+        let entries: Vec<_> = (1001..=1050_i64)
+            .map(|seq| (format!("m{seq}"), seq, seq * 1_000))
+            .collect();
+        let api = Arc::new(SeqBoundaryMock::new(entries));
+        api.script_seq(Ok(json!({
+            "result": 2004000,
+            "errMsg": "no any more msg!",
+            "msgList": []
+        })));
+        let mut config = boundary_fetcher_config();
+        config.batch_size = 100;
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            config,
+        );
+        let filter = MessageFilter::default();
+
+        let first = fetcher
+            .fetch_next_batch(&group_peer(), &filter, None)
+            .await
+            .expect("首批")
+            .expect("有首批");
+        assert_eq!(first.next_seq.as_deref(), Some("1000"));
+        let next = fetcher
+            .fetch_next_batch(&group_peer(), &filter, Some(&first))
+            .await
+            .expect("2004000 不应变成导出失败");
+        assert!(next.is_none(), "到达历史起点后不应继续请求");
+    }
+
+    #[test]
+    fn native_retry_limit_without_messages_remains_error() {
+        let response = json!({
+            "result": 2004007,
+            "errMsg": "reach max retry time limit!",
+            "msgList": []
+        });
+        assert!(super::extract_msg_page_strict(&response).is_err());
     }
 }
