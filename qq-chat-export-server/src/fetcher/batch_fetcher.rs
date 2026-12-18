@@ -23,6 +23,10 @@ const INTER_BATCH_DELAY_MS: u64 = 20;
 /// Worker（wrapper.node）内积累巨大内存压力，最终导致 0xC0000005 崩溃。
 const GROUP_SEQ_PAGE_MAX: i64 = 500;
 
+/// QQ 9.9.38 私聊 getMsgHistory 的服务器上限实测在 150 与 175 之间，
+/// 超过会返回 2001005 max_cnt is too large 且只给截断数据。取保守值 100。
+const PRIVATE_MSG_HISTORY_PAGE_MAX: i64 = 100;
+
 /// QQ 原生序列查询：没有更多消息（到达历史起点）。
 const NATIVE_NO_MORE_MESSAGES: i64 = 2_004_000;
 
@@ -814,13 +818,18 @@ impl BatchMessageFetcher {
                 let peer = peer_clone.clone();
                 let start_message_id = start_message_id_owned.clone();
                 async move {
+                    let request_count = if private_latest_fallback {
+                        batch_size.min(PRIVATE_MSG_HISTORY_PAGE_MAX)
+                    } else {
+                        batch_size
+                    };
                     match start_message_id {
                         None => {
                             tracing::info!(
-                                "[BatchMessageFetcher] 调用 getAioFirstViewLatestMsgs API, count={batch_size}"
+                                "[BatchMessageFetcher] 调用 getAioFirstViewLatestMsgs API, count={request_count}"
                             );
                             let latest =
-                                api.get_aio_first_view_latest_msgs(&peer, batch_size).await;
+                                api.get_aio_first_view_latest_msgs(&peer, request_count).await;
                             // QQ 9.9.38 的私聊 latest 接口返回 result=-2 空列表；
                             // 用 msgId=0 的 getMsgHistory 等价拿到最新一页。
                             let latest_has_messages =
@@ -829,15 +838,15 @@ impl BatchMessageFetcher {
                                 tracing::info!(
                                     "[BatchMessageFetcher] 私聊最新消息接口无数据，回退 getMsgHistory(msgId=0)"
                                 );
-                                return api.get_msg_history(&peer, "0", batch_size).await;
+                                return api.get_msg_history(&peer, "0", request_count).await;
                             }
                             latest
                         }
                         Some(msg_id) => {
                             tracing::info!(
-                                "[BatchMessageFetcher] 调用 getMsgHistory API, msgId={msg_id}, count={batch_size}"
+                                "[BatchMessageFetcher] 调用 getMsgHistory API, msgId={msg_id}, count={request_count}"
                             );
-                            api.get_msg_history(&peer, &msg_id, batch_size).await
+                            api.get_msg_history(&peer, &msg_id, request_count).await
                         }
                     }
                 }
@@ -2768,6 +2777,49 @@ mod tests {
         assert!(
             calls.iter().any(|call| call == "history:0:5"),
             "应回退到 getMsgHistory(msgId=0): {calls:?}"
+        );
+    }
+
+    /// QQ 9.9.38 私聊 getMsgHistory 的 count 不能沿用 5000，否则 2001005 只回截断数据。
+    #[tokio::test]
+    async fn private_history_page_count_is_capped() {
+        let entries: Vec<_> = (1..=25_i64)
+            .map(|seq| (format!("p{seq:02}"), seq, seq * 1_000))
+            .collect();
+        let api = Arc::new(SeqBoundaryMock::new(entries).with_broken_latest());
+        let mut config = boundary_fetcher_config();
+        config.batch_size = 5000;
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            config,
+        );
+        let private_peer = Peer {
+            chat_type: 1,
+            peer_uid: "u_test".to_string(),
+            guild_id: None,
+        };
+        let first = fetcher
+            .fetch_next_batch(&private_peer, &MessageFilter::default(), None)
+            .await
+            .expect("首批")
+            .expect("有首批");
+        let calls = api.call_log();
+        assert!(
+            calls.iter().any(|call| call == "history:0:100"),
+            "私聊首页应限制为 100 条: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call == "history:0:5000"),
+            "不能把 5000 传给私聊 getMsgHistory: {calls:?}"
+        );
+        let _ = fetcher
+            .fetch_next_batch(&private_peer, &MessageFilter::default(), Some(&first))
+            .await
+            .expect("第二批");
+        let calls = api.call_log();
+        assert!(
+            calls.iter().any(|call| call == "history:p01:100"),
+            "私聊后续页也应限制为 100 条: {calls:?}"
         );
     }
 }
