@@ -807,6 +807,7 @@ impl BatchMessageFetcher {
         let api = Arc::clone(&self.api);
         let peer_clone = peer.clone();
         let start_message_id_owned = start_message_id.map(ToString::to_string);
+        let private_latest_fallback = is_private_like_chat_type(Some(peer.chat_type));
         let result = self
             .call_with_retry(move |batch_size| {
                 let api = Arc::clone(&api);
@@ -818,7 +819,19 @@ impl BatchMessageFetcher {
                             tracing::info!(
                                 "[BatchMessageFetcher] 调用 getAioFirstViewLatestMsgs API, count={batch_size}"
                             );
-                            api.get_aio_first_view_latest_msgs(&peer, batch_size).await
+                            let latest =
+                                api.get_aio_first_view_latest_msgs(&peer, batch_size).await;
+                            // QQ 9.9.38 的私聊 latest 接口返回 result=-2 空列表；
+                            // 用 msgId=0 的 getMsgHistory 等价拿到最新一页。
+                            let latest_has_messages =
+                                matches!(&latest, Ok(result) if result_has_messages(result));
+                            if private_latest_fallback && !latest_has_messages {
+                                tracing::info!(
+                                    "[BatchMessageFetcher] 私聊最新消息接口无数据，回退 getMsgHistory(msgId=0)"
+                                );
+                                return api.get_msg_history(&peer, "0", batch_size).await;
+                            }
+                            latest
                         }
                         Some(msg_id) => {
                             tracing::info!(
@@ -1275,6 +1288,18 @@ fn extract_msg_list(api_result: Value) -> Vec<Value> {
         }
         _ => Vec::new(),
     }
+}
+
+fn result_has_messages(api_result: &Value) -> bool {
+    [
+        api_result.get("msgList"),
+        api_result.get("result").and_then(|r| r.get("msgList")),
+        api_result.get("messages"),
+        api_result.get("result").and_then(|r| r.get("messages")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|candidate| candidate.as_array().is_some_and(|messages| !messages.is_empty()))
 }
 
 /// issue #716 边界补读的查询锚点：按 seq 重读边界，或按 msgId 向旧方向翻页。
@@ -2197,6 +2222,8 @@ mod tests {
         /// 补读逻辑按集合语义处理（min / 去重 / 全量扫描），必须与返回顺序无关，
         /// 用该开关验证这一点。
         reverse_output: bool,
+        /// 模拟 QQ 9.9.38 私聊 latest 接口：始终返回 result=-2 空列表。
+        broken_latest: bool,
     }
 
     impl SeqBoundaryMock {
@@ -2235,6 +2262,7 @@ mod tests {
                 scripted_seq: Mutex::new(VecDeque::new()),
                 stall_history: false,
                 reverse_output: false,
+                broken_latest: false,
             }
         }
 
@@ -2245,6 +2273,11 @@ mod tests {
 
         fn with_reversed_output(mut self) -> Self {
             self.reverse_output = true;
+            self
+        }
+
+        fn with_broken_latest(mut self) -> Self {
+            self.broken_latest = true;
             self
         }
 
@@ -2265,6 +2298,9 @@ mod tests {
             count: i64,
         ) -> Result<Value, String> {
             self.calls.lock().unwrap().push(format!("latest:{count}"));
+            if self.broken_latest {
+                return Ok(json!({ "result": -2, "errMsg": "", "msgList": [] }));
+            }
             let mut messages: Vec<Value> = self
                 .records
                 .iter()
@@ -2287,7 +2323,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("history:{msg_id}:{count}"));
-            let Some(&index) = self.positions.get(msg_id) else {
+            let start_index = if msg_id == "0" {
+                Some(0)
+            } else {
+                self.positions.get(msg_id).copied()
+            };
+            let Some(index) = start_index else {
                 return Ok(json!({ "result": 0, "msgList": [] }));
             };
             if self.stall_history {
@@ -2699,5 +2740,34 @@ mod tests {
             "msgList": []
         });
         assert!(super::extract_msg_page_strict(&response).is_err());
+    }
+
+    /// QQ 9.9.38 私聊 latest 接口返回 result=-2 空列表，回退 getMsgHistory(msgId=0)。
+    #[tokio::test]
+    async fn private_chat_falls_back_when_latest_is_empty() {
+        let entries: Vec<_> = (1..=25_i64)
+            .map(|seq| (format!("p{seq:02}"), seq, seq * 1_000))
+            .collect();
+        let api = Arc::new(SeqBoundaryMock::new(entries).with_broken_latest());
+        let fetcher = BatchMessageFetcher::new(
+            Arc::clone(&api) as Arc<dyn MessageFetchApi>,
+            boundary_fetcher_config(),
+        );
+        let private_peer = Peer {
+            chat_type: 1,
+            peer_uid: "u_test".to_string(),
+            guild_id: None,
+        };
+        let ids = collect_all_ids(&fetcher, &private_peer, &MessageFilter::default()).await;
+        let unique: HashSet<String> = ids.into_iter().collect();
+        assert_eq!(unique.len(), 25, "私聊回退后应取到全部消息");
+        for seq in 1..=25_i64 {
+            assert!(unique.contains(&format!("p{seq:02}")), "seq={seq} 不应丢失");
+        }
+        let calls = api.call_log();
+        assert!(
+            calls.iter().any(|call| call == "history:0:5"),
+            "应回退到 getMsgHistory(msgId=0): {calls:?}"
+        );
     }
 }
