@@ -500,6 +500,19 @@ fn install_launcher_exe(install_dir: &Path) -> PathBuf {
     if current == dest {
         return dest;
     }
+    // GNU 构建的安装器运行时依赖同目录的 WebView2Loader.dll，快捷方式缺它会启动失败。
+    if let Some(parent) = current.parent() {
+        let dll = parent.join("WebView2Loader.dll");
+        let target = install_dir.join("WebView2Loader.dll");
+        if dll.is_file() && dll != target {
+            if let Err(error) = std::fs::copy(&dll, &target) {
+                util::installer_log(
+                    install_dir,
+                    &format!("copy WebView2Loader.dll failed: {error}"),
+                );
+            }
+        }
+    }
     match std::fs::copy(&current, &dest) {
         Ok(_) => dest,
         Err(_) => current,
