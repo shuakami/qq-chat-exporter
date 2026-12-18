@@ -43,9 +43,16 @@ exports/
 *.sqlite3
 
 NapCat-QCE-Windows-x64/
+NapCat-QCE-Windows-x64-Node/
+NapCat-QCE-Windows-x64-Node-v*.zip
+QQChatExporter-Installer-v*.exe
+QQChatExporter-Installer-v*.zip
+/WebView2Loader.dll
 NapCatQQ-clean/
 .ciallo/
 .kiro/
 
 # Frontend static artifacts
 static/
+QQChatExporter-Installer-v*-win-x64*/
+/使用说明.txt

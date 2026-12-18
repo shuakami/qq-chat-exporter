@@ -54,6 +54,17 @@ pub fn log_file_path(install_dir: &Path) -> PathBuf {
     install_dir.join("logs").join("qce-runtime.log")
 }
 
+/// Node 布局的 NapCat 配置在 napcat/config 旧布局仍在包根 config
+pub fn napcat_config_dir(install_dir: &Path) -> PathBuf {
+    if install_dir.join("start-qce.bat").exists()
+        || install_dir.join("napcat").join("napcat.mjs").exists()
+    {
+        install_dir.join("napcat").join("config")
+    } else {
+        install_dir.join("config")
+    }
+}
+
 /// Append a timestamped line from the installer itself into the runtime log,
 /// so "查看运行日志" shows installer activity alongside NapCat/QCE output.
 pub fn installer_log(install_dir: &Path, msg: &str) {
@@ -80,6 +91,7 @@ pub fn installer_log(install_dir: &Path, msg: &str) {
 /// Prefers the non-elevated, no-pause variant so nothing blocks the pipe.
 pub fn find_launcher(install_dir: &Path) -> Option<PathBuf> {
     const CANDIDATES: &[&str] = &[
+        "start-qce.bat",
         "launcher-user.bat",
         "launcher-win10-user.bat",
         "launcher.bat",
