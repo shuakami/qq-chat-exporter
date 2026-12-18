@@ -14,6 +14,7 @@ use std::io::{Read, Seek, SeekFrom};
 use tauri::State;
 
 use crate::state::AppState;
+use crate::util;
 use crate::util::NAPCAT_WEBUI_PORT;
 
 fn base_url(port: u16) -> String {
@@ -148,7 +149,7 @@ fn password_hash(token: &str) -> String {
 /// Token as currently stored on disk (`config/webui.json`).
 fn token_from_config(state: &State<'_, AppState>) -> Option<String> {
     let dir = state.0.lock().ok()?.install_dir()?;
-    let raw = std::fs::read(dir.join("config").join("webui.json")).ok()?;
+    let raw = std::fs::read(util::napcat_config_dir(&dir).join("webui.json")).ok()?;
     let json: Value = serde_json::from_slice(&raw).ok()?;
     json.get("token")
         .and_then(Value::as_str)

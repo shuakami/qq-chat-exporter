@@ -7,6 +7,25 @@ use tauri::State;
 use crate::state::AppState;
 use crate::util;
 
+fn service_pid_file(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("logs").join("service.pid")
+}
+
+/// 安装器重启后拿不到上次的子进程句柄 只能按记录的 PID 清掉自己拉起的服务
+fn kill_tracked_runtime(dir: &std::path::Path) {
+    if let Ok(raw) = std::fs::read_to_string(service_pid_file(dir)) {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            #[cfg(windows)]
+            {
+                let _ = util::hidden_command("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .status();
+            }
+        }
+    }
+    let _ = std::fs::remove_file(service_pid_file(dir));
+}
+
 #[tauri::command]
 pub fn detect_package_kind(state: State<'_, AppState>) -> Result<String, String> {
     let dir = state
@@ -27,15 +46,14 @@ pub fn detect_package_kind(state: State<'_, AppState>) -> Result<String, String>
 /// A stale instance keeps port 6099 with an outdated token and rejects every
 /// login, and repeated launches would otherwise pile up duplicate processes.
 /// **Only called before starting a fresh service**, never on shutdown.
-pub fn kill_stale_runtime() {
+pub fn kill_stale_runtime(install_dir: &std::path::Path) {
+    kill_tracked_runtime(install_dir);
     #[cfg(windows)]
     {
-        // Kill the launcher and its entire process tree (QQ, node, etc.).
-        for image in ["NapCatWinBootMain.exe", "QQ.exe"] {
-            let _ = util::hidden_command("taskkill")
-                .args(["/IM", image, "/F", "/T"])
-                .status();
-        }
+        // 只结束 NapCat 启动器及其子树 不按 QQ.exe 镜像名误杀用户桌面的 QQ
+        let _ = util::hidden_command("taskkill")
+            .args(["/IM", "NapCatWinBootMain.exe", "/F", "/T"])
+            .status();
         // Brief pause so Windows releases file handles before we try to
         // overwrite the files during extraction.
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -90,6 +108,7 @@ pub fn start_service(state: State<'_, AppState>) -> Result<(), String> {
     // Stop that stale NapCat process tree before starting a fresh instance so
     // its WebUI, QCE bridge, and package files are released.
     kill_napcat_only();
+    kill_tracked_runtime(&dir);
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     let launcher = util::find_launcher(&dir)
@@ -127,6 +146,13 @@ pub fn start_service(state: State<'_, AppState>) -> Result<(), String> {
             format!("启动失败：{e}")
         })?;
     util::installer_log(&dir, &format!("service launched (pid {})", child.id()));
+    {
+        let pid_file = service_pid_file(&dir);
+        if let Some(parent) = pid_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&pid_file, child.id().to_string());
+    }
 
     let mut inner = state.0.lock().map_err(|_| "state poisoned".to_string())?;
     inner.service = Some(child);
@@ -190,10 +216,15 @@ pub fn exit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
 /// Stop the launcher child and the NapCat process it spawned.
 /// Does **not** kill QQ.exe — the user's desktop QQ should keep running.
 pub fn shutdown(state: &AppState) {
+    let mut install_dir = None;
     if let Ok(inner) = state.0.lock() {
         if let Some(dir) = inner.install_dir() {
             util::installer_log(&dir, "shutting down service");
+            install_dir = Some(dir);
         }
+    }
+    if let Some(dir) = install_dir {
+        kill_tracked_runtime(&dir);
     }
     if let Ok(mut inner) = state.0.lock() {
         if let Some(mut child) = inner.service.take() {

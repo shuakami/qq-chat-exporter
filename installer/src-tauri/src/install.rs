@@ -52,14 +52,14 @@ pub fn get_default_install_dir() -> String {
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             return Path::new(&local)
-                .join("QQChatExporter")
+                .join("QQChatExporterNode")
                 .to_string_lossy()
                 .into_owned();
         }
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("QQChatExporter")
+        .join("QQChatExporterNode")
         .to_string_lossy()
         .into_owned()
 }
@@ -120,7 +120,7 @@ fn check_writable(dir: &Path) -> std::io::Result<()> {
 /// Location of the small json that remembers where QCE was installed, so a
 /// relaunch (desktop shortcut / autostart) goes straight to the launch flow.
 fn state_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("qce-installer").join("state.json"))
+    dirs::config_dir().map(|d| d.join("qce-installer-node").join("state.json"))
 }
 
 fn current_version() -> &'static str {
@@ -163,7 +163,7 @@ pub fn get_install_state(state: State<'_, AppState>) -> Option<String> {
         return None;
     }
     // Recover the WebUI token from the config written at install time.
-    let token = std::fs::read(dir.join("config").join("webui.json"))
+    let token = std::fs::read(util::napcat_config_dir(&dir).join("webui.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(str::to_string));
@@ -202,7 +202,7 @@ pub async fn start_install(
     // Kill any running NapCat / headless QQ first — they hold file locks on
     // the install directory that would make extraction fail with "另一个程序
     // 正在使用此文件".
-    crate::service::kill_stale_runtime();
+    crate::service::kill_stale_runtime(&install_dir);
 
     check_writable(&install_dir).map_err(|e| {
         util::installer_log(&install_dir, &format!("installation failed: cannot write install directory: {e}"));
@@ -454,7 +454,7 @@ fn extract_archive<R: Read + Seek>(
 
 /// Write NapCat WebUI config (with our token) and register the QCE config dir.
 fn write_runtime_config(install_dir: &Path, state: &State<'_, AppState>) -> anyhow::Result<()> {
-    let config_dir = install_dir.join("config");
+    let config_dir = util::napcat_config_dir(install_dir);
     std::fs::create_dir_all(&config_dir)?;
 
     // Reuse the token of an existing installation: NapCat caches the token at
@@ -563,6 +563,11 @@ fn register_uninstall_entry(install_dir: &Path, launcher: &Path) -> anyhow::Resu
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    // 没带卸载器的包不写无效的卸载项
+    let uninstaller = install_dir.join("Uninstall QQ Chat Exporter.exe");
+    if !uninstaller.is_file() {
+        return Ok(());
+    }
     let (key, _) = hkcu.create_subkey(
         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\QQChatExporter",
     )?;
@@ -571,7 +576,6 @@ fn register_uninstall_entry(install_dir: &Path, launcher: &Path) -> anyhow::Resu
     key.set_value("Publisher", &"shuakami")?;
     key.set_value("InstallLocation", &install_dir.to_string_lossy().to_string())?;
     key.set_value("DisplayIcon", &launcher.to_string_lossy().to_string())?;
-    let uninstaller = install_dir.join("Uninstall QQ Chat Exporter.exe");
     key.set_value(
         "UninstallString",
         &format!("\"{}\"", uninstaller.display()),

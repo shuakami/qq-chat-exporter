@@ -45,6 +45,9 @@ exports/
 NapCat-QCE-Windows-x64/
 NapCat-QCE-Windows-x64-Node/
 NapCat-QCE-Windows-x64-Node-v*.zip
+QQChatExporter-Installer-v*.exe
+QQChatExporter-Installer-v*.zip
+/WebView2Loader.dll
 NapCatQQ-clean/
 .ciallo/
 .kiro/
