@@ -93,7 +93,7 @@ pub fn start_service(state: State<'_, AppState>) -> Result<(), String> {
     std::thread::sleep(std::time::Duration::from_millis(500));
 
     let launcher = util::find_launcher(&dir)
-        .ok_or_else(|| "未找到启动脚本（launcher-user.bat）".to_string())?;
+        .ok_or_else(|| "未找到启动脚本（napiLoader.bat / launcher-user.bat）".to_string())?;
     util::installer_log(&dir, &format!("launching {}", launcher.display()));
 
     // Pre-seed only a verified QQNT path. Old QQ and QQNT can coexist and both

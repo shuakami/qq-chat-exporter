@@ -76,10 +76,13 @@ pub fn installer_log(install_dir: &Path, msg: &str) {
     }
 }
 
-/// Find the Windows launcher batch file inside an extracted shell package.
-/// Prefers the non-elevated, no-pause variant so nothing blocks the pipe.
+/// Find the Windows launcher batch file inside an extracted runtime directory.
+/// Prefers the Framework launcher (`napiLoader.bat`) when present so launcher
+/// selection stays aligned with `service::detect_package_kind`, then falls back
+/// to the non-elevated Shell variants so nothing blocks the pipe.
 pub fn find_launcher(install_dir: &Path) -> Option<PathBuf> {
     const CANDIDATES: &[&str] = &[
+        "napiLoader.bat",
         "launcher-user.bat",
         "launcher-win10-user.bat",
         "launcher.bat",
@@ -89,4 +92,67 @@ pub fn find_launcher(install_dir: &Path) -> Option<PathBuf> {
         .iter()
         .map(|name| install_dir.join(name))
         .find(|p| p.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::find_launcher;
+
+    fn temp_root(test_name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "qce-installer-util-{test_name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    fn touch(path: &Path) {
+        std::fs::write(path, b"").expect("create file");
+    }
+
+    #[test]
+    fn finds_framework_launcher() {
+        let root = temp_root("framework-only");
+        let launcher = root.join("napiLoader.bat");
+        touch(&launcher);
+
+        assert_eq!(find_launcher(&root), Some(launcher));
+
+        std::fs::remove_dir_all(root).expect("cleanup temp root");
+    }
+
+    #[test]
+    fn prefers_framework_launcher_over_shell_launcher() {
+        let root = temp_root("framework-over-shell");
+        let framework = root.join("napiLoader.bat");
+        let shell = root.join("launcher-user.bat");
+        touch(&framework);
+        touch(&shell);
+
+        assert_eq!(find_launcher(&root), Some(framework));
+
+        std::fs::remove_dir_all(root).expect("cleanup temp root");
+    }
+
+    #[test]
+    fn falls_back_to_shell_launchers_in_priority_order() {
+        let root = temp_root("shell-priority");
+        let elevated = root.join("launcher.bat");
+        let user = root.join("launcher-user.bat");
+        touch(&elevated);
+        assert_eq!(find_launcher(&root), Some(elevated));
+
+        touch(&user);
+        assert_eq!(find_launcher(&root), Some(user));
+
+        std::fs::remove_dir_all(root).expect("cleanup temp root");
+    }
 }
