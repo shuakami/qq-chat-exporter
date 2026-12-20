@@ -131,7 +131,7 @@ jobs:
         with:
           name: NapCat-QCE-${{ matrix.platform }}-${{ matrix.arch }}-${{ steps.version.outputs.version }}
           path: NapCat-QCE-${{ matrix.platform }}-${{ matrix.arch }}*
-          retention-days: 7
+          retention-days: 90
 
       - name: Build complete
         run: echo "${{ matrix.platform }}-${{ matrix.arch }} build completed (version ${{ steps.version.outputs.version }})"
@@ -194,7 +194,7 @@ jobs:
         with:
           name: NapCat-Framework-QCE-${{ steps.version.outputs.version }}
           path: NapCat-Framework-QCE-*.zip
-          retention-days: 7
+          retention-days: 90
 
 
   build-store-plugin:
@@ -268,7 +268,7 @@ jobs:
         with:
           name: napcat-plugin-qce-pr${{ github.event.pull_request.number }}-${{ steps.version.outputs.version }}
           path: napcat-plugin-qce.zip
-          retention-days: 7
+          retention-days: 90
 
   build-docker-test-image:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

@@ -11,6 +11,10 @@ permissions:
   issues: write
   pull-requests: write
 
+concurrency:
+  group: pr-artifact-comment-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 jobs:
   comment-artifact:
     if: >-
@@ -35,6 +39,33 @@ jobs:
                 commit_sha: run.head_sha,
               });
               pullRequest = pullRequests.find(({ head }) =>
+                head.sha === run.head_sha
+              );
+            }
+
+            // Fork PRs leave workflow_run.pull_requests empty and their commits
+            // are not associated with the base repo, so fall back to pulls.list.
+            if (!pullRequest && run.head_repository?.owner?.login && run.head_branch) {
+              const { data: pullRequests } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: 'open',
+                head: `${run.head_repository.owner.login}:${run.head_branch}`,
+                per_page: 100,
+              });
+              pullRequest = pullRequests.find(({ head }) =>
+                head.sha === run.head_sha
+              ) || pullRequests[0];
+            }
+
+            if (!pullRequest) {
+              const openPullRequests = await github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: 'open',
+                per_page: 100,
+              });
+              pullRequest = openPullRequests.find(({ head }) =>
                 head.sha === run.head_sha
               );
             }
@@ -162,7 +193,7 @@ jobs:
               `<!-- qce-pr-artifacts-data: ${JSON.stringify(data)} -->`,
               '## PR 构建结果',
               table,
-              `构建产物将保留 7 天；失败或未运行的项目可通过对应的[工作流运行记录](${run.html_url})查看详情。`,
+              `构建产物将保留 90 天；失败或未运行的项目可通过对应的[工作流运行记录](${run.html_url})查看详情。`,
             ].join('\n\n');
 
             if (existingComment) {
