@@ -193,7 +193,7 @@ jobs:
               `<!-- qce-pr-artifacts-data: ${JSON.stringify(data)} -->`,
               '## PR 构建结果',
               table,
-              `构建产物将保留 7 天；失败或未运行的项目可通过对应的[工作流运行记录](${run.html_url})查看详情。`,
+              `构建产物将保留 90 天；失败或未运行的项目可通过对应的[工作流运行记录](${run.html_url})查看详情。`,
             ].join('\n\n');
 
             if (existingComment) {

@@ -124,7 +124,7 @@ jobs:
         with:
           name: qce-installer-windows
           path: installer/dist-installer/*.exe
-          retention-days: 7
+          retention-days: 90
 
       - name: "附加到 GitHub Release"
         if: startsWith(github.ref, 'refs/tags/')
