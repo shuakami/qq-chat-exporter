@@ -363,9 +363,15 @@ fn str_field<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
 pub async fn napcat_quick_login_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<QuickLoginAccount>, String> {
-    // Newer NapCat exposes GetQuickLoginListNew; fall back to the old name.
+    // Newer NapCat exposes GetQuickLoginListNew; fall back to the old name
+    // when it errors or returns a non-zero code (even with an empty array).
     let body = match get_json(&state, "/api/QQLogin/GetQuickLoginListNew").await {
-        Ok(v) if v.get("data").map(|d| !d.is_null()).unwrap_or(false) => v,
+        Ok(v)
+            if v.get("code").and_then(Value::as_i64) == Some(0)
+                && v.get("data").map(|d| !d.is_null()).unwrap_or(false) =>
+        {
+            v
+        }
         _ => get_json(&state, "/api/QQLogin/GetQuickLoginList").await?,
     };
     // Auth/API failure must surface as an error so the UI keeps retrying
