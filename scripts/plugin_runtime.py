@@ -16,7 +16,9 @@ from urllib.request import Request, urlopen
 
 SERVER_DIR = Path("qq-chat-export-server")
 
-NAPCAT_LATEST_API = "https://api.github.com/repos/NapNeko/NapCatQQ/releases/latest"
+# Runtime release repository (override via NAPCAT_RELEASE_REPO)
+NAPCAT_RELEASE_REPO = os.environ.get("NAPCAT_RELEASE_REPO", "XingYunStar/NapCatQQ")
+NAPCAT_LATEST_API = f"https://api.github.com/repos/{NAPCAT_RELEASE_REPO}/releases/latest"
 
 
 def _rate_limit_hint(headers) -> str:

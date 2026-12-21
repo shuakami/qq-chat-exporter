@@ -14,6 +14,7 @@ use std::io::{Read, Seek, SeekFrom};
 use tauri::State;
 
 use crate::state::AppState;
+use crate::util;
 use crate::util::NAPCAT_WEBUI_PORT;
 
 fn base_url(port: u16) -> String {
@@ -148,7 +149,7 @@ fn password_hash(token: &str) -> String {
 /// Token as currently stored on disk (`config/webui.json`).
 fn token_from_config(state: &State<'_, AppState>) -> Option<String> {
     let dir = state.0.lock().ok()?.install_dir()?;
-    let raw = std::fs::read(dir.join("config").join("webui.json")).ok()?;
+    let raw = std::fs::read(util::napcat_config_dir(&dir).join("webui.json")).ok()?;
     let json: Value = serde_json::from_slice(&raw).ok()?;
     json.get("token")
         .and_then(Value::as_str)
@@ -362,9 +363,15 @@ fn str_field<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
 pub async fn napcat_quick_login_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<QuickLoginAccount>, String> {
-    // Newer NapCat exposes GetQuickLoginListNew; fall back to the old name.
+    // Newer NapCat exposes GetQuickLoginListNew; fall back to the old name
+    // when it errors or returns a non-zero code (even with an empty array).
     let body = match get_json(&state, "/api/QQLogin/GetQuickLoginListNew").await {
-        Ok(v) if v.get("data").map(|d| !d.is_null()).unwrap_or(false) => v,
+        Ok(v)
+            if v.get("code").and_then(Value::as_i64) == Some(0)
+                && v.get("data").map(|d| !d.is_null()).unwrap_or(false) =>
+        {
+            v
+        }
         _ => get_json(&state, "/api/QQLogin/GetQuickLoginList").await?,
     };
     // Auth/API failure must surface as an error so the UI keeps retrying

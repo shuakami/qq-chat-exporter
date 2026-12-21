@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.request import urlretrieve
 from datetime import datetime
 from plugin_runtime import (
+    NAPCAT_RELEASE_REPO,
     copy_windows_server_binary,
     get_napcat_latest_version,
     stage_plugin_runtime,
@@ -260,7 +261,7 @@ def main():
     
     # Download NapCat.Framework
     print("[2/8] Downloading NapCat.Framework...")
-    framework_url = f"https://github.com/NapNeko/NapCatQQ/releases/download/{napcat_version}/NapCat.Framework.zip"
+    framework_url = f"https://github.com/{NAPCAT_RELEASE_REPO}/releases/download/{napcat_version}/NapCat.Framework.zip"
     try:
         download_file(framework_url, "NapCat.Framework.zip")
     except Exception as e:

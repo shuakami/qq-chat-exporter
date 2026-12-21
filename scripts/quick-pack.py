@@ -14,6 +14,7 @@ from urllib.request import urlretrieve
 from datetime import datetime
 from plugin_runtime import (
     FIND_QQ_PS1,
+    NAPCAT_RELEASE_REPO,
     copy_native_server_binary,
     get_napcat_latest_version,
     stage_plugin_runtime,
@@ -155,7 +156,7 @@ def main():
     
     # Get NapCat version
     napcat_version = get_napcat_latest_version("[1/11]")
-    napcat_url = f"https://github.com/NapNeko/NapCatQQ/releases/download/{napcat_version}/NapCat.Shell.zip"
+    napcat_url = f"https://github.com/{NAPCAT_RELEASE_REPO}/releases/download/{napcat_version}/NapCat.Shell.zip"
     print()
     
     # Clean old files
