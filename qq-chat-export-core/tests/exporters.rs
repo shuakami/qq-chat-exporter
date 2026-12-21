@@ -351,7 +351,9 @@ async fn modern_html_handles_group_updates_faces_mentions_and_video_files() {
     let (content_html, _) = render_modern_html(&temp, "content", content_message, |_| {}).await;
     assert!(content_html.contains("class=\"at-mention\">@全体成员</span>"));
     assert!(!content_html.contains("<span class=\"text-content\"> </span>"));
-    assert!(content_html.contains("https://koishi.js.org/QFace/assets/qq_emoji/359/png/359.png"));
+    assert!(content_html.contains("resources/qq_emoji/359.png"));
+    assert!(!content_html.contains("koishi.js.org"));
+    assert!(temp.join("content/resources/qq_emoji/359.png").is_file());
     assert!(content_html.contains("class=\"face-emoji native-game-face\""));
     assert!(content_html.contains("class=\"native-rps-result native-rps-result-2\""));
     assert!(content_html.contains("aria-label=\"包剪锤：剪刀\""));

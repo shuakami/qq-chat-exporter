@@ -10,6 +10,7 @@ pub mod json_templates;
 pub mod message_source;
 pub mod modern_html_exporter;
 pub mod modern_html_templates;
+pub mod qq_emoji;
 pub mod reply_preview_renderer;
 pub mod reply_render;
 pub mod resource_index;

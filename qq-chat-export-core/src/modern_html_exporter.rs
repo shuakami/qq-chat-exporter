@@ -8,6 +8,7 @@ use crate::modern_html_templates::{
     MODERN_FOOTER_HTML, MODERN_SINGLE_HTML_BOTTOM_TEMPLATE, MODERN_SINGLE_HTML_TOP_TEMPLATE,
     MODERN_SINGLE_SCRIPTS_HTML, MODERN_TOOLBAR_HTML,
 };
+use crate::qq_emoji;
 use crate::reply_preview_renderer::{render_reply_preview_elements, ReplyPreviewRenderContext};
 use crate::reply_render::{
     choose_reply_jump_target, format_reply_timestamp, reply_timestamp_millis, ReplyRenderInput,
@@ -15,9 +16,10 @@ use crate::reply_render::{
 use crate::types::{ChatInfo, CleanMessage};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tokio::fs;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::task::JoinSet;
@@ -151,6 +153,8 @@ pub struct ModernHtmlExporter {
     ///   修复 Issue #213）；
     /// - Chunked 方案使用 `resources`（无 `./` 前缀）。
     resource_base_href: String,
+    /// 本次导出实际使用到的本地 QQ 原生表情 ID（随包写出至 `<resource_dir>/qq_emoji/<id>.png`）。
+    used_face_ids: Mutex<BTreeSet<u16>>,
 }
 
 /// chunk 写入器内部状态（chunked 模式）。
@@ -190,7 +194,52 @@ impl ModernHtmlExporter {
             data_uri_cache: DataUriCache::default(),
             reply_targets: ReplyTargetIndex::default(),
             resource_base_href: format!("./{resource_dir_name}"),
+            used_face_ids: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    fn clear_used_face_ids(&self) {
+        if let Ok(mut ids) = self.used_face_ids.lock() {
+            ids.clear();
+        }
+    }
+
+    fn record_used_face_id(&self, face_id: u16) {
+        if let Ok(mut ids) = self.used_face_ids.lock() {
+            ids.insert(face_id);
+        }
+    }
+
+    async fn write_used_face_assets(
+        &self,
+        output_dir: &Path,
+        resource_dir_name: &str,
+        copied_resources: &mut Vec<String>,
+    ) -> ExportResultT<()> {
+        let face_ids: Vec<u16> = self
+            .used_face_ids
+            .lock()
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_default();
+        if face_ids.is_empty() {
+            return Ok(());
+        }
+        let emoji_dir = output_dir.join(resource_dir_name).join("qq_emoji");
+        fs::create_dir_all(&emoji_dir)
+            .await
+            .map_err(|e| ExportError::io("mkdir", &emoji_dir, e))?;
+        for face_id in face_ids {
+            if let Some(png_bytes) = qq_emoji::get_png(face_id) {
+                let target = emoji_dir.join(format!("{face_id}.png"));
+                if !fs::try_exists(&target).await.unwrap_or(false) {
+                    fs::write(&target, png_bytes)
+                        .await
+                        .map_err(|e| ExportError::io("writeFile", &target, e))?;
+                }
+                copied_resources.push(format!("{resource_dir_name}/qq_emoji/{face_id}.png"));
+            }
+        }
+        Ok(())
     }
 
     fn resource_dir_name(&self) -> &str {
@@ -227,6 +276,7 @@ impl ModernHtmlExporter {
 
         self.current_chat_info = Some(chat_info.clone());
         self.last_rendered_date = None;
+        self.clear_used_face_ids();
         self.begin_reply_targets();
         self.extend_reply_targets(messages);
 
@@ -334,6 +384,10 @@ impl ModernHtmlExporter {
         // 等待剩余资源拷贝任务完成
         while !running.is_empty() {
             drain_one_copy(&mut running, &mut copied_resources).await;
+        }
+        if self.options.include_resource_links && !use_data_uri {
+            self.write_used_face_assets(&output_dir, &resource_dir_name, &mut copied_resources)
+                .await?;
         }
 
         // 3) 收尾：页脚 + 占位数据回填脚本 + 结束
@@ -667,6 +721,7 @@ impl ModernHtmlExporter {
         // setup exporter state
         self.current_chat_info = Some(chat_info.clone());
         self.last_rendered_date = None;
+        self.clear_used_face_ids();
         // 第一遍：只建 reply 跳转索引（不渲染，内存与消息体无关）。
         self.begin_reply_targets();
         source.restart().await?;
@@ -957,6 +1012,10 @@ impl ModernHtmlExporter {
         // wait resource copies
         while !running.is_empty() {
             drain_one_copy(running, copied_resources).await;
+        }
+        if self.options.include_resource_links && !self.options.embed_resources_as_data_uri {
+            self.write_used_face_assets(output_dir, resource_dir_name, copied_resources)
+                .await?;
         }
 
         // close bucket index streams
@@ -1429,7 +1488,7 @@ impl ModernHtmlExporter {
                 "audio" => result.push_str(&self.render_audio_element(data)),
                 "video" => result.push_str(&self.render_video_element(data)),
                 "file" => result.push_str(&self.render_file_element(data)),
-                "face" => result.push_str(&render_face_element(data)),
+                "face" => result.push_str(&self.render_face_element(data)),
                 "at" => result.push_str(&render_at_element(data)),
                 "market_face" => result.push_str(&render_market_face_element(data)),
                 "reply" => result.push_str(&self.render_reply_element(data)),
@@ -2432,7 +2491,25 @@ fn linkify_escaped(text: &str) -> String {
     }
 }
 
-fn render_face_element(data: &Value) -> String {
+impl ModernHtmlExporter {
+    fn render_face_element(&self, data: &Value) -> String {
+        let use_data_uri =
+            self.options.embed_resources_as_data_uri || !self.options.include_resource_links;
+        render_face_element_with_context(data, &self.resource_base_href, use_data_uri, |face_id| {
+            self.record_used_face_id(face_id);
+        })
+    }
+}
+
+fn render_face_element_with_context<F>(
+    data: &Value,
+    resource_base_href: &str,
+    use_data_uri: bool,
+    mut on_used_face: F,
+) -> String
+where
+    F: FnMut(u16),
+{
     let id = str_field(data, "id")
         .or_else(|| str_field(data, "faceId"))
         .unwrap_or_default();
@@ -2446,24 +2523,43 @@ fn render_face_element(data: &Value) -> String {
                 return die;
             }
         } else if id == "359" {
-            if let Some(hand) = render_rps_result(&result) {
+            if let Some(hand) =
+                render_rps_result(&result, resource_base_href, use_data_uri, &mut on_used_face)
+            {
                 return hand;
             }
         }
-        let face_type = data
-            .get("faceType")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let is_large = matches!(face_type, 3 | 4)
-            || str_field(data, "packId").is_some_and(|value| !value.is_empty())
-            || is_known_large_native_face(&id);
-        let size_class = if is_large { " native-face-large" } else { "" };
-        return format!(
-            "<span class=\"native-face-wrap{size_class}\"><img class=\"face-emoji face-emoji-image\" src=\"https://koishi.js.org/QFace/assets/qq_emoji/{id}/apng/{id}.png\" alt=\"{name}\" title=\"{name}\" loading=\"lazy\" referrerpolicy=\"no-referrer\" onerror=\"if(!this.dataset.fallback){{this.dataset.fallback='1';this.src='https://koishi.js.org/QFace/assets/qq_emoji/{id}/png/{id}.png'}}else{{this.replaceWith(document.createTextNode(this.alt))}}\"></span>",
-            name = escape_html(&name),
-        );
+        if let Ok(face_id) = id.parse::<u16>() {
+            let src = if use_data_uri {
+                qq_emoji::get_data_uri(face_id)
+            } else if qq_emoji::get_png(face_id).is_some() {
+                on_used_face(face_id);
+                Some(format!("{resource_base_href}/qq_emoji/{face_id}.png"))
+            } else {
+                None
+            };
+            if let Some(src) = src {
+                let face_type = data
+                    .get("faceType")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default();
+                let is_large = matches!(face_type, 3 | 4)
+                    || str_field(data, "packId").is_some_and(|value| !value.is_empty())
+                    || is_known_large_native_face(&id);
+                let size_class = if is_large { " native-face-large" } else { "" };
+                return format!(
+                    "<span class=\"native-face-wrap{size_class}\"><img class=\"face-emoji face-emoji-image\" src=\"{src}\" alt=\"{name}\" title=\"{name}\" loading=\"lazy\" onerror=\"this.replaceWith(document.createTextNode(this.alt))\"></span>",
+                    name = escape_html(&name),
+                );
+            }
+        }
     }
     format!("<span class=\"face-emoji\">{}</span>", escape_html(&name))
+}
+
+#[cfg(test)]
+fn render_face_element(data: &Value) -> String {
+    render_face_element_with_context(data, "./resources", false, |_| {})
 }
 
 fn render_dice_result(result_id: &str) -> Option<String> {
@@ -2488,16 +2584,38 @@ fn render_dice_result(result_id: &str) -> Option<String> {
     ))
 }
 
-fn render_rps_result(result_id: &str) -> Option<String> {
+fn render_rps_result<F>(
+    result_id: &str,
+    resource_base_href: &str,
+    use_data_uri: bool,
+    on_used_face: &mut F,
+) -> Option<String>
+where
+    F: FnMut(u16),
+{
     let label = match result_id {
         "1" => "石头",
         "2" => "剪刀",
         "3" => "布",
         _ => return None,
     };
-    Some(format!(
-        "<span class=\"face-emoji native-game-face\" role=\"img\" aria-label=\"包剪锤：{label}\" title=\"包剪锤：{label}\"><span class=\"native-rps-result native-rps-result-{result_id}\"><img src=\"https://koishi.js.org/QFace/assets/qq_emoji/359/png/359.png\" alt=\"{label}\" loading=\"lazy\" referrerpolicy=\"no-referrer\" onerror=\"this.parentElement.textContent=this.alt\"></span></span>"
-    ))
+    let src = if use_data_uri {
+        qq_emoji::get_data_uri(359)
+    } else if qq_emoji::get_png(359).is_some() {
+        on_used_face(359);
+        Some(format!("{resource_base_href}/qq_emoji/359.png"))
+    } else {
+        None
+    };
+    if let Some(src) = src {
+        Some(format!(
+            "<span class=\"face-emoji native-game-face\" role=\"img\" aria-label=\"包剪锤：{label}\" title=\"包剪锤：{label}\"><span class=\"native-rps-result native-rps-result-{result_id}\"><img src=\"{src}\" alt=\"{label}\" loading=\"lazy\" onerror=\"this.parentElement.textContent=this.alt\"></span></span>"
+        ))
+    } else {
+        Some(format!(
+            "<span class=\"face-emoji native-game-face\" role=\"img\" aria-label=\"包剪锤：{label}\" title=\"包剪锤：{label}\">{label}</span>"
+        ))
+    }
 }
 
 fn is_known_large_native_face(face_id: &str) -> bool {
@@ -2908,7 +3026,7 @@ fn render_forward_element(exporter: &ModernHtmlExporter, data: &Value, depth: us
                                 Some("video") => Some(exporter.render_video_element(data)),
                                 Some("audio") => Some(exporter.render_audio_element(data)),
                                 Some("file") => Some(exporter.render_file_element(data)),
-                                Some("face") => Some(render_face_element(data)),
+                                Some("face") => Some(exporter.render_face_element(data)),
                                 Some("market_face") => Some(render_market_face_element(data)),
                                 _ => None,
                             }
@@ -3923,7 +4041,17 @@ mod tests {
             "faceType": 2
         }));
         assert!(!like.contains("native-face-large"));
-        assert!(like.contains("/76/apng/76.png"));
+        assert!(like.contains("./resources/qq_emoji/76.png"));
+        assert!(!like.contains("koishi.js.org"));
+
+        let missing = render_face_element(&json!({
+            "id": "65535",
+            "name": "/不存在的表情",
+            "faceType": 1
+        }));
+        assert_eq!(missing, "<span class=\"face-emoji\">/不存在的表情</span>");
+        assert!(!missing.contains("<img"));
+        assert!(!missing.contains("koishi.js.org"));
     }
 
     #[test]
