@@ -31,10 +31,11 @@ jobs:
           # 都要用 `|| VAR=""` 兜住——否则它们非零退出会直接中断这一步，
           # 下面那段说明该怎么办的提示就永远不会打印出来。
           # 带 token 认证走 1000 次/小时的仓库配额，而不是共享 IP 的 60 次。
+          NAPCAT_REPO="${NAPCAT_RELEASE_REPO:-XingYunStar/NapCatQQ}"
           RESPONSE=$(curl -fsSL --retry 3 --retry-delay 2 \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            https://api.github.com/repos/NapNeko/NapCatQQ/releases/latest) || RESPONSE=""
+            "https://api.github.com/repos/${NAPCAT_REPO}/releases/latest") || RESPONSE=""
           # `// empty` 已把 JSON null 归一为空串，只需判空。
           NAPCAT_VERSION=$(printf '%s' "$RESPONSE" | jq -r '.tag_name // empty') || NAPCAT_VERSION=""
           if [ -z "$NAPCAT_VERSION" ]; then
