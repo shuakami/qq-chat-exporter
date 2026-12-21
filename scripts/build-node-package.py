@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Windows x64 新版 QQNT 的 Node 布局打包器
+"""Windows x64 Node 布局打包器。
 
-9.9.37 起 QQ 给 application.asar 加了签名表 继续改 package.json 注入会提示文件已损坏
-这里改用 NapCat 官方 Node 布局 由独立 node 进程加载本机 QQ 的运行库
-QQ 安装目录只读 不会改动其中任何文件
+使用独立 Node 进程只读加载本地客户端运行库，不修改原有安装目录中的任何文件。
 """
 
 from __future__ import annotations
@@ -254,7 +252,7 @@ def make_zip(stage_dir: Path, output_zip: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建支持新版 QQNT 的 QCE Windows x64 Node 布局包")
     parser.add_argument("--qq-app-dir", help="QQ 的 versions\\<版本>\\resources\\app 目录 默认自动探测")
-    parser.add_argument("--napcat-zip", help="本地 NapCat.Shell.Windows.Node.zip 默认从归档仓库下载")
+    parser.add_argument("--napcat-zip", help="本地 NapCat.Shell.Windows.Node.zip 路径（可选，默认从配置的源下载）")
     parser.add_argument("--output-dir", default=".", help="输出目录 默认当前目录")
     args = parser.parse_args()
 

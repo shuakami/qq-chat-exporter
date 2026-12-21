@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 SERVER_DIR = Path("qq-chat-export-server")
 
-# 上游 NapNeko/NapCatQQ 已于 2026-11 清空 改用保留 release 资产的归档 fork
+# Runtime release repository (override via NAPCAT_RELEASE_REPO)
 NAPCAT_RELEASE_REPO = os.environ.get("NAPCAT_RELEASE_REPO", "XingYunStar/NapCatQQ")
 NAPCAT_LATEST_API = f"https://api.github.com/repos/{NAPCAT_RELEASE_REPO}/releases/latest"
 
