@@ -211,11 +211,13 @@ export function readAutoOpenBrowserSetting(configPath) {
 /**
  * QCE_NO_AUTO_OPEN=1 is a hard opt-out for headless boxes, documented and
  * tested independently of the persisted setting below — it always wins.
+ * QCE_AUTO_OPEN=1 is the packaging opt-in used by the complete launchers.
  * Otherwise this follows the settings-page toggle, re-read on every start so
  * a change made in the UI takes effect on the next launch without a rebuild.
  */
 export function shouldAutoOpenBrowser(env = process.env, configPath = resolveUserConfigPath()) {
   if (env.QCE_NO_AUTO_OPEN === '1') return false;
+  if (env.QCE_AUTO_OPEN === '1') return true;
   return readAutoOpenBrowserSetting(configPath);
 }
 

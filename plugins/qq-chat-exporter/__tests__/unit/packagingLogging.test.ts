@@ -28,6 +28,17 @@ test('packaging scripts enable NapCat file logs and propagate QCE log paths', ()
     assert.equal((installerService.match(/\.env\("QCE_LOG_DIR"/g) ?? []).length, 2);
 });
 
+test('complete launchers opt into authenticated WebUI opening without hard-coded paths', () => {
+    const quickPack = read('scripts/quick-pack.py');
+    const frameworkPack = read('scripts/build-framework-plugin.py');
+
+    assert.ok(quickPack.includes('if not defined QCE_AUTO_OPEN set "QCE_AUTO_OPEN=1"'));
+    assert.ok(frameworkPack.includes('if not defined QCE_AUTO_OPEN set "QCE_AUTO_OPEN=1"'));
+    assert.ok(frameworkPack.includes('if not defined QCE_CONFIG_DIR set "QCE_CONFIG_DIR=%cd%\\\\.qce-config"'));
+    assert.ok(!frameworkPack.includes('C:\\Users\\'));
+    assert.ok(!quickPack.includes('C:\\Users\\'));
+});
+
 test('bug-related issue forms require log and screenshot confirmation', () => {
     for (const template of [
         '.github/ISSUE_TEMPLATE/bug_report.yml',
