@@ -188,6 +188,12 @@ if not exist "%QCE_LOG_DIR%" mkdir "%QCE_LOG_DIR%"
 if not defined QCE_LOG_FILE set "QCE_LOG_FILE=%QCE_LOG_DIR%\\qce-runtime.log"
 echo [%date% %time%] [launcher] starting >> "%QCE_LOG_FILE%"
 
+rem Keep Framework package state isolated from other QCE installations and
+rem open the authenticated WebUI after qce-server is ready. Set
+rem QCE_NO_AUTO_OPEN=1 to opt out, or provide QCE_CONFIG_DIR explicitly.
+if not defined QCE_CONFIG_DIR set "QCE_CONFIG_DIR=%cd%\\.qce-config"
+if not defined QCE_AUTO_OPEN set "QCE_AUTO_OPEN=1"
+
 set NAPCAT_INJECT_PATH=%cd%\\napiloader.dll
 set NAPCAT_LAUNCHER_PATH=%cd%\\napimain.exe
 set NAPCAT_MAIN_PATH=%cd%\\nativeLoader.cjs
@@ -381,7 +387,7 @@ def main():
 2. 如果当前 QQ 正在运行，先完全退出 QQ
 3. 在解压后的目录里运行 `napiLoader.bat`
 4. 如果 QQ 弹出登录页，按平时的方式登录 QQ
-5. 访问 <http://localhost:40653/qce>
+5. 启动完成后会自动打开带令牌的 QCE 页面；如果没有弹出，再访问 <http://localhost:40653/qce>
 
 ### 方式 B：LiteLoaderQQNT 插件方式（只有明确要这样装时才用）
 
@@ -395,7 +401,8 @@ def main():
 
 ## 如何找到 token
 
-按 `Win + R`，输入 `%USERPROFILE%\\.qq-chat-exporter` 并回车，打开 `security.json` 文件，找到 `accessToken` 字段。
+默认配置保存在解压目录下的 `.qce-config\\security.json`，打开文件并找到 `accessToken` 字段。
+如果启动前设置了 `QCE_CONFIG_DIR`，则以该环境变量指定的目录为准。
 
 ## 相关链接
 
@@ -418,7 +425,7 @@ QCE 版本: {qce_version}
 2. 如果当前 QQ 正在运行，先完全退出 QQ
 3. 在解压后的目录里运行 napiLoader.bat
 4. 如果 QQ 弹出登录页，按平时的方式登录 QQ
-5. 访问 http://localhost:40653/qce
+5. 启动完成后会自动打开带令牌的 QCE 页面；如果没有弹出，再访问 http://localhost:40653/qce
 
 方式 B: LiteLoaderQQNT 插件方式（只有明确要这样装时才用）
 只有这条路才要求先安装 LiteLoaderQQNT。
@@ -429,7 +436,8 @@ QCE 版本: {qce_version}
 如果你只是普通使用，优先走上面的 napiLoader.bat 路线就可以。
 
 如何找到 token:
-按 Win + R，输入 %USERPROFILE%\\.qq-chat-exporter 并回车，打开 security.json 文件，找到 accessToken 字段。
+默认打开解压目录下的 .qce-config\\security.json 文件，找到 accessToken 字段。
+如果启动前设置了 QCE_CONFIG_DIR，则以该环境变量指定的目录为准。
 """
     with open(os.path.join(output_dir, "README.md"), "w", encoding="utf-8") as f:
         f.write(readme_md)

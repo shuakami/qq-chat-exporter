@@ -262,6 +262,21 @@ test('QCE_NO_AUTO_OPEN=1 is a hard opt-out, independent of the persisted setting
     }
 });
 
+test('QCE_AUTO_OPEN=1 enables the complete-package launcher while the opt-out still wins', () => {
+    const tmp = createTempDir('rust-bridge-package-auto-open-');
+    try {
+        const configPath = path.join(tmp.path, 'user-config.json');
+        fs.writeFileSync(configPath, JSON.stringify({ autoOpenBrowser: false }));
+        assert.equal(shouldAutoOpenBrowser({ QCE_AUTO_OPEN: '1' }, configPath), true);
+        assert.equal(
+            shouldAutoOpenBrowser({ QCE_AUTO_OPEN: '1', QCE_NO_AUTO_OPEN: '1' }, configPath),
+            false,
+        );
+    } finally {
+        tmp.cleanup();
+    }
+});
+
 test('shouldAutoOpenBrowser follows the settings-page toggle when the env var is unset', () => {
     const tmp = createTempDir('rust-bridge-persisted-toggle-');
     try {

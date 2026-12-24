@@ -263,6 +263,9 @@ if not defined QCE_LOG_DIR set "QCE_LOG_DIR=%cd%\\logs"
 if not exist "%QCE_LOG_DIR%" mkdir "%QCE_LOG_DIR%"
 if not defined QCE_LOG_FILE set "QCE_LOG_FILE=%QCE_LOG_DIR%\\qce-runtime.log"
 echo [%date% %time%] [launcher] starting >> "%QCE_LOG_FILE%"
+rem Complete packages open the authenticated QCE WebUI when the server is ready.
+rem QCE_NO_AUTO_OPEN=1 remains a hard opt-out for headless or installer runs.
+if not defined QCE_AUTO_OPEN set "QCE_AUTO_OPEN=1"
 
 :resolve_qq_path
 rem Priority 1: Command line argument
