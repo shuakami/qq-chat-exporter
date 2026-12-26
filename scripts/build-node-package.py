@@ -382,4 +382,6 @@ def build_package(args: argparse.Namespace, work_dir: Path, output_dir: Path) ->
 
 
 if __name__ == "__main__":
+    # Windows runners default to cp1252 when stdout is captured by a pipe.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
