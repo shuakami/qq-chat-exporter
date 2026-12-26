@@ -15,6 +15,7 @@ function read(relativePath: string) {
 const PACKAGING_SCRIPTS = [
     'scripts/plugin_runtime.py',
     'scripts/quick-pack.py',
+    'scripts/build-node-package.py',
     'scripts/build-framework-plugin.py',
     'scripts/pack-windows-on-linux.py'
 ];
@@ -38,7 +39,7 @@ test('no packaging script can fall back to a hardcoded NapCat version', () => {
 test('the NapCat lookup has exactly one implementation', () => {
     assert.ok(read('scripts/plugin_runtime.py').includes('def get_napcat_latest_version'));
 
-    for (const script of ['scripts/quick-pack.py', 'scripts/build-framework-plugin.py']) {
+    for (const script of ['scripts/quick-pack.py', 'scripts/build-framework-plugin.py', 'scripts/build-node-package.py']) {
         const source = read(script);
         assert.match(
             source,
@@ -59,12 +60,12 @@ test('the NapCat lookup has exactly one implementation', () => {
 test('one release-wide lookup feeds every packaging job', () => {
     const workflow = read('.github/workflows/release-plugin.yml');
 
-    // Shell (all three platforms) and Framework packages both consume the one
+    // Shell (all three platforms), Framework and installer packages consume the one
     // resolved version, so a release can never bundle two different NapCats.
     const consumers = workflow.match(/NAPCAT_VERSION: \$\{\{ needs\.get-napcat-version\.outputs\.version \}\}/g);
-    assert.equal(consumers?.length, 2);
+    assert.equal(consumers?.length, 3);
 
-    for (const job of ['build-shell-packages', 'build-framework-package']) {
+    for (const job of ['build-shell-packages', 'build-framework-package', 'build-installer-package']) {
         assert.match(
             workflow,
             new RegExp(`\\n  ${job}:\\s+needs: \\[get-napcat-version,`),
@@ -74,4 +75,15 @@ test('one release-wide lookup feeds every packaging job', () => {
 
     // Honouring the pinned value is what makes the fan-out work at all.
     assert.ok(read('scripts/plugin_runtime.py').includes('os.environ.get("NAPCAT_VERSION"'));
+});
+
+test('both Windows installer workflows embed the Node package, independently of the Shell zip', () => {
+    const release = read('.github/workflows/release-plugin.yml');
+    const installerJob = release.split('\n  build-installer-package:')[1]?.split(/\n  [\w-]+:\s*\n/)[0];
+    assert.ok(installerJob);
+    for (const job of [installerJob, read('.github/workflows/build-installer.yml')]) {
+        assert.match(job, /python scripts\/build-node-package\.py\s+\\\s+--installer /);
+        assert.match(job, /--uninstaller /);
+        assert.doesNotMatch(job, /quick-pack\.py|shell-package|NapCat-QCE-Windows-x64-\*/);
+    }
 });

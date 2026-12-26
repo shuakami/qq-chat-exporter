@@ -21,12 +21,13 @@ from urllib.request import urlretrieve
 from plugin_runtime import (
     NAPCAT_RELEASE_REPO,
     copy_windows_server_binary,
+    get_napcat_latest_version,
     stage_plugin_runtime,
 )
 
 SOURCE_PLUGIN_DIR = Path("plugins/qq-chat-exporter")
 RUNTIME_PLUGIN_ID = "napcat-plugin-qce"
-NAPCAT_NODE_VERSION = os.environ.get("NAPCAT_NODE_VERSION", "v4.18.42")
+NODE_ROOT = "NapCat-QCE-Windows-x64-Node"
 # 这些是启动器或由本脚本重写的文件 不能拿 QQ 的覆盖
 LAUNCHER_FILES = {"node.exe", "index.js", "config.json", "package.json", "napcat.bat"}
 
@@ -204,7 +205,7 @@ def copy_frontend(napcat_dir: Path) -> None:
     shutil.copytree(frontend_out, dest)
 
 
-def write_launcher(stage_dir: Path) -> None:
+def write_launcher(stage_dir: Path, *, installer: bool = False) -> None:
     lines = [
         "@echo off",
         "chcp 65001 >nul",
@@ -215,11 +216,15 @@ def write_launcher(stage_dir: Path) -> None:
         'set "NAPCAT_WORKDIR=%cd%\\napcat"',
         'set "NAPCAT_DISABLE_TIME_SYNC=1"',
         'set "NAPCAT_DISABLE_BYPASS=1"',
+    ]
+    if installer:
+        lines.append('"%~dp0node.exe" "%~dp0prepare-qq-runtime.cjs" || exit /b 1')
+    lines += [
         '"%~dp0node.exe" "%~dp0index.js" %*',
         'set "QCE_EXIT=%errorlevel%"',
         "echo.",
         "echo QCE 已退出 退出码 %QCE_EXIT%",
-        "pause",
+        'if not defined NAPCAT_HIDE_CONSOLE pause',
         "exit /b %QCE_EXIT%",
         "",
     ]
@@ -249,24 +254,64 @@ def make_zip(stage_dir: Path, output_zip: Path) -> None:
                 archive.write(path, path.relative_to(stage_dir.parent))
 
 
+def embed_installer(installer: Path, payload: Path, output: Path) -> None:
+    """Verify the actual self-extracting exe, including the one root stripped by Tauri."""
+    required = (
+        "start-qce.bat", "node.exe", "index.js", "prepare-qq-runtime.cjs",
+        "Uninstall QQ Chat Exporter.exe", "napcat/napcat.mjs", "napcat/qce-server.exe",
+        "napcat/static/qce/index.html", f"napcat/plugins/{RUNTIME_PLUGIN_ID}/index.mjs",
+    )
+    if installer.resolve() == output.resolve():
+        raise ValueError("安装器输入与输出路径不能相同")
+    candidate = payload.with_suffix(".exe")
+    with candidate.open("wb") as dest:
+        for source in (installer, payload):
+            with source.open("rb") as src:
+                shutil.copyfileobj(src, dest)
+    with zipfile.ZipFile(candidate) as archive:
+        if any(not name.startswith(f"{NODE_ROOT}/") for name in archive.namelist()):
+            raise ValueError("安装器内嵌包的根目录不正确")
+        for name in required:
+            if not archive.getinfo(f"{NODE_ROOT}/{name}").file_size:
+                raise ValueError(f"安装器组件为空: {name}")
+        if corrupt := archive.testzip():
+            raise ValueError(f"安装器组件校验失败: {corrupt}")
+    candidate.replace(output)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="构建支持新版 QQNT 的 QCE Windows x64 Node 布局包")
     parser.add_argument("--qq-app-dir", help="QQ 的 versions\\<版本>\\resources\\app 目录 默认自动探测")
     parser.add_argument("--napcat-zip", help="本地 NapCat.Shell.Windows.Node.zip 路径（可选，默认从配置的源下载）")
     parser.add_argument("--output-dir", default=".", help="输出目录 默认当前目录")
+    parser.add_argument("--installer", type=Path, help="Tauri 安装器 EXE，使用目标电脑上的 QQNT 运行库")
+    parser.add_argument("--uninstaller", type=Path, help="待内嵌的卸载器 EXE")
     args = parser.parse_args()
+    if bool(args.installer) != bool(args.uninstaller):
+        parser.error("--installer 和 --uninstaller 必须一起使用")
+    if args.installer and args.qq_app_dir:
+        parser.error("安装器模式在启动时加载本机 QQNT，不接受 --qq-app-dir")
 
     repo_root = Path(__file__).resolve().parent.parent
     os.chdir(repo_root)
 
-    qq_app_dir = find_qq_app_dir(args.qq_app_dir)
-    qq_meta = read_qq_metadata(qq_app_dir)
-    qce_version = get_qce_version()
-    print(f"[*] QCE {qce_version} QQ {qq_meta['version']} QQ 目录 {qq_app_dir}")
-
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    stage_dir = output_dir / "NapCat-QCE-Windows-x64-Node"
+    if args.installer:
+        # Keep the intermediate zip and extracted files out of the release artifacts.
+        with tempfile.TemporaryDirectory(dir=output_dir) as temp:
+            return build_package(args, Path(temp), output_dir)
+    return build_package(args, output_dir, output_dir)
+
+
+def build_package(args: argparse.Namespace, work_dir: Path, output_dir: Path) -> int:
+    qce_version = get_qce_version()
+    if not args.installer:
+        qq_app_dir = find_qq_app_dir(args.qq_app_dir)
+        qq_meta = read_qq_metadata(qq_app_dir)
+        print(f"[*] QCE {qce_version} QQ {qq_meta['version']} QQ 目录 {qq_app_dir}")
+
+    stage_dir = work_dir / NODE_ROOT
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir()
@@ -278,7 +323,8 @@ def main() -> int:
     else:
         tmpdir = tempfile.TemporaryDirectory(prefix="qce-napcat-node-")
         zip_path = Path(tmpdir.name) / "NapCat.Shell.Windows.Node.zip"
-        url = f"https://github.com/{NAPCAT_RELEASE_REPO}/releases/download/{NAPCAT_NODE_VERSION}/NapCat.Shell.Windows.Node.zip"
+        version = os.environ.get("NAPCAT_NODE_VERSION") or get_napcat_latest_version()
+        url = f"https://github.com/{NAPCAT_RELEASE_REPO}/releases/download/{version}/NapCat.Shell.Windows.Node.zip"
         print(f"[*] 下载 {url}")
         urlretrieve(url, zip_path)
     try:
@@ -288,22 +334,27 @@ def main() -> int:
         if tmpdir:
             tmpdir.cleanup()
 
-    print("[*] 替换为新版 QQ 运行库")
-    replaced = copy_runtime(qq_app_dir, stage_dir, qq_meta["version"])
-    print(f"    已替换 {len(replaced)} 个文件 包含 wrapper.node 与 major.node")
-
-    shutil.copy2(qq_app_dir / "package.json", stage_dir / "package.json")
-    write_json(
-        stage_dir / "config.json",
-        {
-            "baseVersion": qq_meta["version"],
-            "curVersion": qq_meta["version"],
-            "prevVersion": "",
-            "onErrorVersions": [],
-            "buildId": qq_meta["buildId"],
-            "unzipRetryCount": 0,
-        },
-    )
+    if args.installer:
+        # CI has no QQ installation. Never ship NapCat's stale QQ version as a fallback.
+        for name in ("wrapper.node", "package.json", "config.json", "napcat.bat"):
+            (stage_dir / name).unlink(missing_ok=True)
+        shutil.copy2("scripts/prepare-qq-runtime.cjs", stage_dir)
+        shutil.copy2(args.uninstaller, stage_dir / "Uninstall QQ Chat Exporter.exe")
+    else:
+        replaced = copy_runtime(qq_app_dir, stage_dir, qq_meta["version"])
+        print(f"    已替换 {len(replaced)} 个文件 包含 wrapper.node 与 major.node")
+        shutil.copy2(qq_app_dir / "package.json", stage_dir / "package.json")
+        write_json(
+            stage_dir / "config.json",
+            {
+                "baseVersion": qq_meta["version"],
+                "curVersion": qq_meta["version"],
+                "prevVersion": "",
+                "onErrorVersions": [],
+                "buildId": qq_meta["buildId"],
+                "unzipRetryCount": 0,
+            },
+        )
 
     napcat_dir = stage_dir / "napcat"
     print("[*] 集成 QCE 插件 服务端 前端")
@@ -316,14 +367,21 @@ def main() -> int:
     )
     copy_windows_server_binary(napcat_dir)
     copy_frontend(napcat_dir)
-    write_launcher(stage_dir)
+    write_launcher(stage_dir, installer=bool(args.installer))
 
-    output_zip = output_dir / f"NapCat-QCE-Windows-x64-Node-v{qce_version}.zip"
+    output_zip = work_dir / f"{NODE_ROOT}-v{qce_version}.zip"
     print("[*] 打包")
     make_zip(stage_dir, output_zip)
+    if args.installer:
+        output = output_dir / f"QQChatExporter-Installer-v{qce_version}.exe"
+        embed_installer(args.installer, output_zip, output)
+        print(f"[PASS] 已验证内嵌 Node 包 {output}")
+        return 0
     print(f"[PASS] 生成 {output_zip}")
     return 0
 
 
 if __name__ == "__main__":
+    # Windows runners default to cp1252 when stdout is captured by a pipe.
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
