@@ -153,9 +153,15 @@ pub fn get_install_state(state: State<'_, AppState>) -> Option<String> {
     if !dir.exists() || util::find_launcher(&dir).is_none() {
         return None;
     }
-    // Version mismatch → need re-install to update extracted files.
+    // Repacked builds can have the same version as a broken Shell install.
+    // Reuse the saved path, but extract the Node payload before starting it.
     let saved_ver = json.get("version").and_then(|v| v.as_str()).unwrap_or("");
-    if saved_ver != current_version() {
+    if saved_ver != current_version()
+        || (!dir.join("start-qce.bat").is_file()
+            && embedded_shell_archive().is_some_and(|archive| {
+                archive.file_names().any(|name| name.ends_with("/start-qce.bat"))
+            }))
+    {
         // Rehydrate the install dir so the UI can pre-fill the path.
         if let Ok(mut inner) = state.0.lock() {
             inner.install_dir = Some(dir.clone());
@@ -209,7 +215,7 @@ pub async fn start_install(
         format!("无法写入安装目录（{e}），请更换安装位置后重试")
     })?;
 
-    // The release build appends the full Shell package to the end of this exe,
+    // The release build appends the Node package to the end of this exe,
     // so a normal run is a single self-contained file with no network download.
     // If no payload is present (e.g. a dev build), fall back to fetching it.
     if has_embedded_payload() {
